@@ -656,9 +656,13 @@
   function norm(x) {
     if (!x || typeof x !== 'object' || !x.title || !x.time) return null;
     let src = x.sourceName || x.source || '';
-    if (x.source === 'Twitter') src = 'X';
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    let title = clean(x.title);
+    // The live push sends X/Twitter posts as title = "Name (@handle)", body = post text; the REST feed joins them.
+    const body = clean(x.body);
+    if (body && !title.includes(body.slice(0, 40))) title = `${title}: ${body}`;
+    if (x.source === 'Twitter' || (!x.source && /\(@\w+\)$/.test(clean(x.title)))) src = 'X';
     else if (/^binance/i.test(x.source || '')) src = 'Binance';
-    const title = String(x.title).replace(/\s+/g, ' ').trim();
     return { id: x._id || x.time + title, t: +x.time, title, url: x.url || x.link || '', src, lvl: Math.max(level(title.slice(0, 200)) === 2 ? 2 : 0, REL.some((r) => r.test(title)) ? 1 : 0), p0: null };
   }
   function add(raw, arriving) {
@@ -695,17 +699,18 @@
       emit();
     } catch (e) {}
   }
+  function onPush(text) { // one live-pushed message (JSON text)
+    let d; try { d = JSON.parse(text); } catch (e) { return; }
+    const arr = Array.isArray(d) ? d : [d.data && typeof d.data === 'object' ? d.data : d];
+    const added = arr.map((x) => add(x, true)).filter(Boolean);
+    if (added.length) { tidy(); emit(added); }
+  }
   let backoff = 2000;
   function connect() {
     let ws;
     try { ws = new WebSocket(WS_URL); } catch (e) { return setTimeout(connect, backoff); }
     ws.onopen = () => { st.live = true; backoff = 2000; emit(); };
-    ws.onmessage = (ev) => {
-      let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
-      const arr = Array.isArray(d) ? d : [d.data && typeof d.data === 'object' ? d.data : d];
-      const added = arr.map((x) => add(x, true)).filter(Boolean);
-      if (added.length) { tidy(); emit(added); }
-    };
+    ws.onmessage = (ev) => onPush(ev.data);
     ws.onclose = () => { st.live = false; emit(); setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 60000); };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   }
@@ -745,7 +750,7 @@
     setInterval(() => { if (!document.hidden || !st.live) poll(true); }, 10000);
     setInterval(opens, 5 * 60e3);
   }
-  window.TDNews = { st, start, render, onChange: (f) => st.listeners.push(f), level, ago };
+  window.TDNews = { st, start, render, onChange: (f) => st.listeners.push(f), level, ago, ingest: onPush };
 })();
 </script>
 <script>
