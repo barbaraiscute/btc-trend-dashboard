@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BTC Intraday Leverage Test</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="indicator.js"></script>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#262c36; --text:#e6edf3; --muted:#8b949e; --long:#2ea043; --short:#e5534b; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header a { color:var(--accent); font-size:13px; text-decoration:none; }
+  .status { color:var(--muted); font-size:13px; flex:1; }
+  main { padding:20px 24px 40px; max-width:1100px; margin:0 auto; display:grid; gap:16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .settings { display:flex; gap:16px; flex-wrap:wrap; align-items:end; }
+  .settings label { display:grid; gap:4px; font-size:12px; color:var(--muted); }
+  .settings input, .settings select { width:120px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  button { background:var(--accent); color:#0d1117; border:0; border-radius:6px; padding:7px 14px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .verdict { font-size:22px; font-weight:700; margin-bottom:6px; }
+  .verdict.pos { color:var(--long); } .verdict.neg { color:var(--short); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; margin-top:12px; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .stat .k { color:var(--muted); font-size:12px; }
+  .stat .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .stat .s { color:var(--muted); font-size:11.5px; }
+  .pos { color:var(--long); } .neg { color:var(--short); }
+  #equity { height:260px; margin-top:12px; }
+  .note { color:var(--muted); font-size:12.5px; }
+  .note li { margin:3px 0; }
+</style>
+<meta name="description" content="Backtest of high-leverage intraday BTC trading on 5-minute data.">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trend Desk">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%2358a6ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style id="sitenav-css">
+  .sitenav { position:sticky; top:0; z-index:50; display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+    padding:8px max(12px, env(safe-area-inset-left)); background:rgba(13,17,23,.92); backdrop-filter:blur(8px);
+    border-bottom:1px solid #30363d; scrollbar-width:none; }
+  .sitenav::-webkit-scrollbar { display:none; }
+  .sitenav .brand { font-weight:700; color:#e6edf3; padding:6px 10px 6px 2px; white-space:nowrap; font-size:14px; }
+  .sitenav a { color:#8b949e; text-decoration:none; padding:6px 12px; border-radius:999px; font-size:14px; white-space:nowrap; }
+  .sitenav a:hover { color:#e6edf3; background:#21262d; }
+  .sitenav a[aria-current="page"] { color:#0d1117; background:#58a6ff; font-weight:600; }
+  .sitefoot { color:#8b949e; font-size:12px; text-align:center; padding:24px 16px 40px; }
+  .sitefoot a { color:#58a6ff; }
+  main { grid-template-columns:minmax(0,1fr); } .panel, .row > *, .grid2 > * { min-width:0; }
+  @media (max-width:600px) {
+    header { padding:12px 14px !important; gap:8px !important; } header h1 { font-size:16px !important; }
+    main { padding:12px 10px 28px !important; gap:12px !important; }
+    .row, .grid2 { grid-template-columns:minmax(0,1fr) !important; }
+    .panel { padding:14px 14px !important; }
+    table { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    input, select, button { font-size:16px !important; }
+  }
+</style>
+</head>
+<body>
+<nav class="sitenav" aria-label="Pages"><span class="brand">Trend Desk</span><a href="./">8h Strategy</a><a href="liquidation.html">Liquidations</a><a href="bias-4h.html">4h Bias</a><a href="intraday.html" aria-current="page">Intraday Test</a></nav>
+<header>
+  <h1>BTC Intraday Leverage Test</h1>
+  <div class="status" id="status">Loading…</div>
+</header>
+<main>
+  <section class="panel">
+    <h2>Rules to test</h2>
+    <div class="settings">
+      <label>Leverage<input id="lev" type="number" min="1" max="40" step="1" value="20"></label>
+      <label>Take profit (price %)<input id="tgt" type="number" min="0.05" step="0.05" value="0.5"></label>
+      <label>Stop loss (price %, 0 = none)<input id="stop" type="number" min="0" step="0.05" value="0.5"></label>
+      <label>Order type<select id="fees"><option value="taker">Market (taker 0.045%)</option><option value="maker">Limit (maker 0.015%)</option></select></label>
+      <label>Direction<select id="rule">
+        <option value="random">Random (no edge)</option>
+        <option value="trend4h">Follow 4h bias</option>
+        <option value="momentum1h">Last hour's direction</option>
+        <option value="long">Always long</option>
+        <option value="short">Always short</option>
+      </select></label>
+      <label>Margin per trade (% of account)<input id="margin" type="number" min="1" max="100" step="1" value="100"></label>
+      <button id="go" disabled>Run</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Result over the last year of 5-minute candles</h2>
+    <div class="verdict" id="verdict">–</div>
+    <div class="note" id="summary"></div>
+    <div class="stats" id="stats"></div>
+    <div id="equity"></div>
+  </section>
+
+  <section class="panel note">
+    <h2>How the test works</h2>
+    <ul>
+      <li>Price: one year of Binance BTCUSDT 5-minute candles. Hyperliquid only serves 17 days of 5-minute data; over that overlap the two prices differ by about 0.02%.</li>
+      <li>Trades run back to back: open at the next candle after the last one closes, then exit at take profit, stop loss or liquidation, whichever is hit first.</li>
+      <li>When one 5-minute candle touches both the target and the stop, the test assumes the stop was hit first, because the order inside a candle is unknown.</li>
+      <li>Hyperliquid costs: taker 0.045% or maker 0.015% per side on the full leveraged size. Stops always pay taker. Hourly funding is paid or received while a trade is open.</li>
+      <li>Liquidation is set when the loss reaches the margin minus Hyperliquid's 1.25% BTC maintenance margin (about 3.75% against you at 20x), and loses the whole margin.</li>
+      <li>"Limit (maker)" assumes every limit order fills, which real markets don't guarantee. Not financial advice: past results don't predict future ones.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const I = window.BTCIndicator;
+  let M, C4, sig4, F;
+
+  async function loadAll() {
+    try {
+      const want = 365 * 288; let end = Date.now(); let rows = [];
+      while (rows.length < want) {
+        $('status').textContent = `Loading 5-minute candles… ${Math.min(100, Math.round(rows.length / want * 100))}%`;
+        const r = await fetch(`https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=5m&limit=1000&endTime=${end}`);
+        if (!r.ok) throw new Error('Binance HTTP ' + r.status);
+        const b = await r.json(); if (!b.length) break;
+        rows = b.concat(rows); end = b[0][0] - 1;
+      }
+      rows = rows.filter((k) => k[6] < Date.now());
+      const n = rows.length;
+      M = { t: new Float64Array(n), o: new Float64Array(n), h: new Float64Array(n), l: new Float64Array(n), c: new Float64Array(n) };
+      rows.forEach((k, i) => { M.t[i] = k[0]; M.o[i] = +k[1]; M.h[i] = +k[2]; M.l[i] = +k[3]; M.c[i] = +k[4]; });
+
+      $('status').textContent = 'Loading Hyperliquid 4h candles and funding…';
+      C4 = await I.fetchCandles(I.DEFAULTS.coin);
+      // Reuse the funding cache from the indicator page if present; otherwise fetch what this test needs.
+      let cached = [];
+      try { cached = (JSON.parse(localStorage.getItem('hl-funding-' + I.DEFAULTS.coin)) || []).map(([time, rate]) => ({ time, rate })); } catch {}
+      const need = C4[0].openTime - 24 * 3600e3;
+      if (!cached.length || cached[0].time > need + 3600e3) cached = [];
+      const fresh = await I.fetchFunding(I.DEFAULTS.coin, cached.length ? cached[cached.length - 1].time + 1 : need,
+        (p) => ($('status').textContent = `Loading Hyperliquid funding… ${Math.round(p * 100)}%`));
+      F = cached.concat(fresh);
+      try { localStorage.setItem('hl-funding-' + I.DEFAULTS.coin, JSON.stringify(F.map((f) => [f.time, f.rate]))); } catch {}
+      sig4 = I.signals(I.computeScores(C4, F, I.DEFAULTS), I.DEFAULTS);
+
+      $('status').textContent = `${new Date(M.t[0]).toLocaleDateString()} – ${new Date(M.t[n - 1]).toLocaleDateString()} · BTC ${Math.round(M.o[0]).toLocaleString()} → ${Math.round(M.c[n - 1]).toLocaleString()} (${((M.c[n - 1] / M.o[0] - 1) * 100).toFixed(0)}%)`;
+      $('go').disabled = false;
+      runTest();
+    } catch (e) {
+      $('status').innerHTML = `<span class="neg">Failed to load: ${e.message}</span>`;
+    }
+  }
+
+  // Back-to-back trades; returns per-trade results as a fraction of the margin used.
+  function simulate({ lev, tgt, stop, fees, rule }) {
+    const n = M.c.length, liq = 1 / lev - 0.0125;
+    const fIn = fees === 'maker' ? 0.00015 : 0.00045, fTgt = fIn, fStop = 0.00045;
+    let seed = 1; const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+    let k4 = 0; const bias4 = (t) => { while (k4 + 1 < C4.length && C4[k4 + 1].closeTime < t) k4++; return C4[k4].closeTime < t ? sig4[k4] : 0; };
+    const out = []; let i = 13, fi = 0;
+    while (i < n - 1) {
+      let dir;
+      if (rule === 'random') dir = rand() < 0.5 ? 1 : -1;
+      else if (rule === 'long') dir = 1;
+      else if (rule === 'short') dir = -1;
+      else if (rule === 'trend4h') { dir = bias4(M.t[i]); if (!dir) { i++; continue; } }
+      else dir = M.c[i - 1] >= M.c[i - 13] ? 1 : -1; // momentum1h
+      const e = M.o[i];
+      const tp = e * (1 + dir * tgt), sl = stop > 0 ? e * (1 - dir * stop) : null, lq = e * (1 - dir * liq);
+      let j = i, r = null, kind = '';
+      for (; j < n; j++) {
+        const adverse = dir > 0 ? M.l[j] : M.h[j], favour = dir > 0 ? M.h[j] : M.l[j];
+        const hitLiq = dir > 0 ? adverse <= lq : adverse >= lq;
+        const hitStop = sl != null && stop < liq && (dir > 0 ? adverse <= sl : adverse >= sl);
+        const hitTp = dir > 0 ? favour >= tp : favour <= tp;
+        if (hitStop) { r = -lev * stop - lev * (fIn + fStop); kind = 'stop'; break; }
+        if (hitLiq) { r = -1; kind = 'liq'; break; }
+        if (hitTp) { r = lev * tgt - lev * (fIn + fTgt); kind = 'win'; break; }
+      }
+      if (r == null) break; // last trade still open at the end of the data
+      while (fi < F.length && F[fi].time < M.t[i]) fi++;
+      for (let k = fi; k < F.length && F[k].time <= M.t[j] + 3e5; k++) r -= dir * lev * F[k].rate;
+      out.push({ r: Math.max(r, -1), kind, t: M.t[i], tEnd: M.t[j] });
+      i = j + 1;
+    }
+    return out;
+  }
+
+  const chart = LightweightCharts.createChart($('equity'), {
+    layout: { background: { color: 'transparent' }, textColor: '#8b949e', fontSize: 11 },
+    grid: { vertLines: { color: '#1f242c' }, horzLines: { color: '#1f242c' } },
+    rightPriceScale: { borderColor: '#262c36', mode: LightweightCharts.PriceScaleMode.Logarithmic },
+    timeScale: { borderColor: '#262c36', minBarSpacing: 0.05 },
+  });
+  const eqS = chart.addLineSeries({ color: '#58a6ff', lineWidth: 2, priceLineVisible: false });
+  new ResizeObserver(() => chart.applyOptions({ width: $('equity').clientWidth })).observe($('equity'));
+
+  function runTest() {
+    const p = {
+      lev: Math.max(1, Math.min(40, +$('lev').value || 20)),
+      tgt: Math.max(0.0005, (+$('tgt').value || 0.5) / 100),
+      stop: Math.max(0, (+$('stop').value || 0) / 100),
+      fees: $('fees').value, rule: $('rule').value,
+    };
+    const mf = Math.max(0.01, Math.min(1, (+$('margin').value || 100) / 100));
+    const tr = simulate(p);
+    if (!tr.length) { $('verdict').textContent = 'No trades'; return; }
+
+    let eq = 1, peak = 1, dd = 0, ruin = null, streak = 0, maxStreak = 0;
+    const daily = new Map();
+    for (const x of tr) {
+      eq = Math.max(0, eq * (1 + mf * x.r)); peak = Math.max(peak, eq); dd = Math.max(dd, peak ? 1 - eq / peak : 1);
+      streak = x.r > 0 ? 0 : streak + 1; maxStreak = Math.max(maxStreak, streak);
+      if (!ruin && eq < 0.05) ruin = x.tEnd;
+      daily.set(Math.floor(x.tEnd / 864e5) * 86400, Math.max(eq, 1e-4));
+    }
+    const wins = tr.filter((x) => x.r > 0), losses = tr.filter((x) => x.r <= 0);
+    const avgW = wins.reduce((a, x) => a + x.r, 0) / (wins.length || 1);
+    const avgL = losses.reduce((a, x) => a + x.r, 0) / (losses.length || 1);
+    const winRate = wins.length / tr.length, needed = -avgL / (avgW - avgL);
+    const liqs = tr.filter((x) => x.kind === 'liq').length;
+    const days = (M.t[M.t.length - 1] - M.t[0]) / 864e5;
+    const fee = p.lev * ((p.fees === 'maker' ? 0.00015 : 0.00045) * 2);
+    const pct = (x, d = 1) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(d)}%`;
+
+    const total = eq - 1;
+    $('verdict').textContent = ruin ? `Account wiped out on ${new Date(ruin).toLocaleDateString()}` : `Account ${pct(total)}`;
+    $('verdict').className = `verdict ${total >= 0 && !ruin ? 'pos' : 'neg'}`;
+    $('summary').innerHTML = `A winning trade nets <b class="pos">${pct(avgW)}</b> of margin and a losing one <b class="neg">${pct(avgL)}</b>, so you need to win
+      <b>${(needed * 100).toFixed(1)}%</b> of trades to break even. This rule won <b class="${winRate >= needed ? 'pos' : 'neg'}">${(winRate * 100).toFixed(1)}%</b>.`;
+    const stat = (k, v, s = '', cls = '') => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
+    $('stats').innerHTML = [
+      stat('Trades', tr.length.toLocaleString(), `${(tr.length / days).toFixed(1)} a day`),
+      stat('Win rate', `${(winRate * 100).toFixed(1)}%`, `needed ${(needed * 100).toFixed(1)}%`, winRate >= needed ? 'pos' : 'neg'),
+      stat('Average per trade', pct(tr.reduce((a, x) => a + x.r, 0) / tr.length, 2), 'of margin, after costs'),
+      stat('Fees per round trip', pct(-fee), 'of margin (stops pay taker)'),
+      stat('Liquidations', liqs.toLocaleString(), 'each one loses the whole margin', liqs ? 'neg' : ''),
+      stat('Longest losing streak', maxStreak, 'trades in a row'),
+      stat('Worst drawdown', pct(-dd), 'from the account peak', 'neg'),
+      stat('Margin per trade', `${Math.round(mf * 100)}%`, `account exposure ${(mf * p.lev).toFixed(1)}×`),
+    ].join('');
+    eqS.setData([...daily.entries()].map(([time, value]) => ({ time, value })));
+    chart.timeScale().fitContent();
+  }
+
+  $('go').addEventListener('click', runTest);
+  loadAll();
+})();
+</script>
+<footer class="sitefoot">Research tool, not financial advice. Market data: Hyperliquid and Binance public APIs. <a href="https://github.com/barbaraiscute/btc-trend-dashboard">Source &amp; rulebook</a></footer>
+</body>
+</html>

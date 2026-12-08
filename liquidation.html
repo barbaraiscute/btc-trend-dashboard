@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liquidation Heatmap (estimated)</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#262c36; --text:#e6edf3; --muted:#8b949e; --long:#2ea043; --short:#e5534b; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header a { color:var(--accent); font-size:13px; text-decoration:none; }
+  .status { color:var(--muted); font-size:13px; flex:1; }
+  main { padding:20px 24px 40px; max-width:1200px; margin:0 auto; display:grid; gap:16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .controls { display:flex; gap:16px; flex-wrap:wrap; align-items:end; margin-bottom:10px; }
+  .controls label { display:grid; gap:4px; font-size:12px; color:var(--muted); }
+  select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  .wrap { position:relative; }
+  canvas { display:block; width:100%; height:520px; border-radius:6px; background:#0a0c10; }
+  #tip { position:absolute; pointer-events:none; background:rgba(13,17,23,.95); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; display:none; white-space:nowrap; }
+  .legend { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; margin-top:8px; }
+  .legend .bar { width:180px; height:10px; border-radius:3px; background:linear-gradient(90deg,#0a0c10,#2b1a5a,#6a1d7a,#c0326b,#f2803b,#f9e15a); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:800px) { .grid2 { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .note { color:var(--muted); font-size:12.5px; }
+  .note li { margin:3px 0; }
+  .long { color:var(--long); } .short { color:var(--short); }
+</style>
+<meta name="description" content="Estimated BTC liquidation heatmap built from open interest history.">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trend Desk">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%2358a6ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style id="sitenav-css">
+  .sitenav { position:sticky; top:0; z-index:50; display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+    padding:8px max(12px, env(safe-area-inset-left)); background:rgba(13,17,23,.92); backdrop-filter:blur(8px);
+    border-bottom:1px solid #30363d; scrollbar-width:none; }
+  .sitenav::-webkit-scrollbar { display:none; }
+  .sitenav .brand { font-weight:700; color:#e6edf3; padding:6px 10px 6px 2px; white-space:nowrap; font-size:14px; }
+  .sitenav a { color:#8b949e; text-decoration:none; padding:6px 12px; border-radius:999px; font-size:14px; white-space:nowrap; }
+  .sitenav a:hover { color:#e6edf3; background:#21262d; }
+  .sitenav a[aria-current="page"] { color:#0d1117; background:#58a6ff; font-weight:600; }
+  .sitefoot { color:#8b949e; font-size:12px; text-align:center; padding:24px 16px 40px; }
+  .sitefoot a { color:#58a6ff; }
+  main { grid-template-columns:minmax(0,1fr); } .panel, .row > *, .grid2 > * { min-width:0; }
+  @media (max-width:600px) {
+    header { padding:12px 14px !important; gap:8px !important; } header h1 { font-size:16px !important; }
+    main { padding:12px 10px 28px !important; gap:12px !important; }
+    .row, .grid2 { grid-template-columns:minmax(0,1fr) !important; }
+    .panel { padding:14px 14px !important; }
+    table { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    input, select, button { font-size:16px !important; }
+  }
+</style>
+</head>
+<body>
+<nav class="sitenav" aria-label="Pages"><span class="brand">Trend Desk</span><a href="./">8h Strategy</a><a href="liquidation.html" aria-current="page">Liquidations</a><a href="bias-4h.html">4h Bias</a><a href="intraday.html">Intraday Test</a></nav>
+<header>
+  <h1>BTC Liquidation Heatmap · estimated</h1>
+  <div class="status" id="status">Loading…</div>
+</header>
+<main>
+  <section class="panel">
+    <div class="controls">
+      <label>Leverage mix assumed
+        <select id="mix">
+          <option value="typical" selected>Typical (5× – 100×)</option>
+          <option value="high">High leverage crowd (25× – 100×)</option>
+          <option value="low">Low leverage crowd (3× – 20×)</option>
+        </select>
+      </label>
+      <label>Price range shown
+        <select id="zoom">
+          <option value="0.15" selected>±15% around the 30-day range</option>
+          <option value="0.08">±8% (zoomed in)</option>
+          <option value="0.25">±25% (zoomed out)</option>
+        </select>
+      </label>
+    </div>
+    <div class="wrap">
+      <canvas id="heat"></canvas>
+      <div id="tip"></div>
+    </div>
+    <div class="legend"><span>fewer</span><div class="bar"></div><span>more estimated liquidations at that price</span>
+      <span style="margin-left:auto">8h candles on top · white line = price now</span></div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>Biggest clusters above price (shorts would be liquidated)</h2>
+      <table id="above"></table>
+    </section>
+    <section class="panel">
+      <h2>Biggest clusters below price (longs would be liquidated)</h2>
+      <table id="below"></table>
+    </section>
+  </div>
+
+  <section class="panel note">
+    <h2>How to read it, and how it's estimated</h2>
+    <ul>
+      <li><b>Bright bands</b> are price levels where many leveraged positions would be force-closed. When price reaches one, the forced buying (shorts) or selling (longs) can speed the move up; that's why traders watch them.
+        Bands disappear once price has passed through them (those positions are gone).</li>
+      <li><b>This is a model, not real positions.</b> Exchanges don't publish where traders' liquidation prices are. Each rise in open interest is treated as new positions at that hour's price,
+        half long and half short (every contract has both sides), spread across the leverage mix above. Falling OI shrinks all open positions evenly.</li>
+      <li>Data: Binance BTCUSDT perpetual open interest and price, hourly, last 30 days (the most Binance's free API provides). Positions opened before that are missing,
+        so the left part of the map is thinner than reality. Binance is the largest BTC futures market; Hyperliquid has no OI history.</li>
+      <li>Not tested as a trading signal and not part of the strategy. Price doesn't have to go to the bright bands. Use it as context only.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const MM = 0.004; // Binance BTC maintenance margin (first tier)
+  const MIXES = {
+    typical: [[5, 0.15], [10, 0.30], [25, 0.30], [50, 0.15], [100, 0.10]],
+    high: [[25, 0.30], [50, 0.40], [100, 0.30]],
+    low: [[3, 0.25], [5, 0.30], [10, 0.30], [20, 0.15]],
+  };
+  const NB = 300; // price bins
+  let H = [], K8 = [], model = null;
+
+  async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status} from ${url.split('?')[0]}`); return r.json(); }
+
+  async function load() {
+    try {
+      const now = Date.now(), start = now - 30 * 864e5 + 3600e3;
+      // Hourly OI (paged, last 30 days) and hourly + 8h candles
+      let oi = [], s = start;
+      // Binance only honours startTime when endTime is also given, so page in 400-hour windows.
+      while (s < now) {
+        const e = Math.min(now, s + 400 * 3600e3);
+        const b = await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1h&limit=500&startTime=${s}&endTime=${e}`);
+        oi = oi.concat(b.map((r) => ({ t: r.timestamp, oi: +r.sumOpenInterest })));
+        s = e + 1;
+      }
+      oi = oi.filter((r, i, a) => i === 0 || r.t > a[i - 1].t);
+      const k1 = await getJSON(`https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1h&limit=1000&startTime=${start - 3600e3}`);
+      K8 = (await getJSON(`https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=8h&limit=100&startTime=${start - 8 * 3600e3}`))
+        .map((k) => ({ t: k[0], T: k[6], o: +k[1], h: +k[2], l: +k[3], c: +k[4] }));
+      // OI timestamp = end of the hour; match to the hourly candle that ends there
+      const byEnd = new Map(k1.map((k) => [k[6] + 1, { t: k[0], h: +k[2], l: +k[3], c: +k[4] }]));
+      H = oi.map((r) => ({ ...byEnd.get(r.timestamp ?? r.t), end: r.t, oi: r.oi })).filter((x) => x.c != null);
+      build();
+      $('status').textContent = `${H.length} hours · ${new Date(H[0].end).toLocaleDateString()} – ${new Date(H.at(-1).end).toLocaleString()} · BTC $${Math.round(H.at(-1).c).toLocaleString()}`;
+    } catch (e) { $('status').innerHTML = `<span class="short">Failed to load: ${e.message}</span>`; }
+  }
+
+  function build() {
+    const mix = MIXES[$('mix').value];
+    const pLo = Math.min(...H.map((x) => x.l)), pHi = Math.max(...H.map((x) => x.h));
+    const lo = pLo * 0.6, hi = pHi * 1.4, step = (hi - lo) / NB;
+    const bin = (p) => Math.max(0, Math.min(NB - 1, Math.floor((p - lo) / step)));
+    const longB = new Float64Array(NB), shortB = new Float64Array(NB);
+    const snaps = [];
+    for (let i = 0; i < H.length; i++) {
+      const x = H[i];
+      // 1) liquidations this hour: longs whose level is at/above the low, shorts at/below the high
+      for (let b = bin(x.l); b < NB; b++) longB[b] = 0;
+      for (let b = 0; b <= bin(x.h); b++) shortB[b] = 0;
+      // 2) OI change: new positions (both sides) or proportional closing
+      if (i > 0) {
+        const d = x.oi - H[i - 1].oi;
+        if (d > 0) {
+          const entry = (x.h + x.l + x.c) / 3;
+          for (const [L, w] of mix) {
+            longB[bin(entry * (1 - 1 / L + MM))] += d * w;
+            shortB[bin(entry * (1 + 1 / L - MM))] += d * w;
+          }
+        } else if (d < 0) {
+          const f = Math.max(0, x.oi / H[i - 1].oi);
+          for (let b = 0; b < NB; b++) { longB[b] *= f; shortB[b] *= f; }
+        }
+      }
+      snaps.push({ long: Float32Array.from(longB), short: Float32Array.from(shortB) });
+    }
+    model = { lo, hi, step, snaps, pLo, pHi };
+    draw();
+    clusters();
+  }
+
+  // Colour ramp: dark → purple → magenta → orange → yellow
+  const STOPS = [[10, 12, 16], [43, 26, 90], [106, 29, 122], [192, 50, 107], [242, 128, 59], [249, 225, 90]];
+  function color(v) { const x = Math.max(0, Math.min(1, v)) * (STOPS.length - 1), i = Math.floor(x), f = x - i, a = STOPS[i], b = STOPS[Math.min(i + 1, STOPS.length - 1)]; return [0, 1, 2].map((k) => Math.round(a[k] + (b[k] - a[k]) * f)); }
+
+  let view = null;
+  function draw() {
+    if (!model) return;
+    const cv = $('heat'), dpr = window.devicePixelRatio || 1, W = cv.clientWidth, Hh = cv.clientHeight;
+    cv.width = W * dpr; cv.height = Hh * dpr;
+    const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const pad = { l: 8, r: 70, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = Hh - pad.t - pad.b;
+    const z = +$('zoom').value, vLo = model.pLo * (1 - z), vHi = model.pHi * (1 + z);
+    const y = (p) => pad.t + ph * (1 - (p - vLo) / (vHi - vLo));
+    const n = model.snaps.length, t0 = H[0].end - 3600e3, t1 = H.at(-1).end;
+    const x = (t) => pad.l + pw * (t - t0) / (t1 - t0);
+    // Scale: log of cell value relative to a high percentile of all visible cells
+    const vals = [];
+    const b0 = Math.max(0, Math.floor((vLo - model.lo) / model.step)), b1 = Math.min(NB - 1, Math.ceil((vHi - model.lo) / model.step));
+    for (const s of model.snaps) for (let b = b0; b <= b1; b++) { const v = s.long[b] + s.short[b]; if (v > 0) vals.push(v); }
+    vals.sort((a, b) => a - b);
+    const ref = vals[Math.floor(vals.length * 0.995)] || 1;
+    const img = ctx.createImageData(Math.ceil(pw * dpr), Math.ceil(ph * dpr));
+    const iw = img.width, ih = img.height;
+    for (let px = 0; px < iw; px++) {
+      const si = Math.min(n - 1, Math.floor((px / iw) * n)), s = model.snaps[si];
+      for (let py = 0; py < ih; py++) {
+        const p = vHi - (py / ih) * (vHi - vLo), b = Math.floor((p - model.lo) / model.step);
+        const v = b >= 0 && b < NB ? s.long[b] + s.short[b] : 0;
+        const c = color(v > 0 ? Math.log1p((v / ref) * 20) / Math.log1p(20) : 0), o = (py * iw + px) * 4;
+        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, pad.l * dpr, pad.t * dpr);
+    // 8h candles
+    for (const k of K8) {
+      if (k.T < t0) continue;
+      const xa = x(Math.max(k.t, t0)), xb = x(Math.min(k.T + 1, t1)), w = Math.max(1, (xb - xa) * 0.7), cx = (xa + xb) / 2;
+      ctx.strokeStyle = ctx.fillStyle = k.c >= k.o ? '#3fb950' : '#f85149';
+      ctx.beginPath(); ctx.moveTo(cx, y(k.h)); ctx.lineTo(cx, y(k.l)); ctx.stroke();
+      ctx.fillRect(cx - w / 2, Math.min(y(k.o), y(k.c)), w, Math.max(1, Math.abs(y(k.o) - y(k.c))));
+    }
+    // Price now + axes
+    const now = H.at(-1).c;
+    ctx.strokeStyle = '#ffffff'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(pad.l, y(now)); ctx.lineTo(pad.l + pw, y(now)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#8b949e'; ctx.font = '11px -apple-system, sans-serif';
+    const tickStep = Math.pow(10, Math.floor(Math.log10((vHi - vLo) / 6))) * (((vHi - vLo) / 6) / Math.pow(10, Math.floor(Math.log10((vHi - vLo) / 6))) > 5 ? 5 : 2);
+    for (let p = Math.ceil(vLo / tickStep) * tickStep; p < vHi; p += tickStep) ctx.fillText('$' + Math.round(p).toLocaleString(), pad.l + pw + 6, y(p) + 4);
+    ctx.fillStyle = '#ffffff'; ctx.fillText('$' + Math.round(now).toLocaleString(), pad.l + pw + 6, y(now) - 6);
+    ctx.fillStyle = '#8b949e';
+    for (let d = 0; d <= 30; d += 5) { const t = t1 - d * 864e5; if (t < t0) continue; const lbl = new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); ctx.fillText(lbl, x(t) - 16, Hh - 6); }
+    view = { pad, pw, ph, vLo, vHi, n, t0, t1, W };
+  }
+
+  function clusters() {
+    const s = model.snaps.at(-1), now = H.at(-1).c;
+    // Merge bins into ~1% bands so clusters aren't split
+    const bands = [];
+    for (let b = 0; b < NB; b++) {
+      const p = model.lo + (b + 0.5) * model.step, v = s.long[b] + s.short[b];
+      if (v <= 0) continue;
+      bands.push({ p, v, side: p > now ? 'short' : 'long' });
+    }
+    const group = (side) => {
+      const arr = bands.filter((x) => x.side === side), out = [];
+      for (const x of arr) { const g = out.find((o) => Math.abs(o.p / x.p - 1) < 0.01); if (g) { g.p = (g.p * g.v + x.p * x.v) / (g.v + x.v); g.v += x.v; } else out.push({ ...x }); }
+      return out.sort((a, b) => b.v - a.v).slice(0, 5).sort((a, b) => side === 'short' ? a.p - b.p : b.p - a.p);
+    };
+    const row = (g) => `<tr><td>$${Math.round(g.p).toLocaleString()}</td><td>${((g.p / now - 1) * 100 >= 0 ? '+' : '')}${((g.p / now - 1) * 100).toFixed(1)}%</td><td>${Math.round(g.v).toLocaleString()} BTC</td><td>$${(g.v * g.p / 1e6).toFixed(0)}M</td></tr>`;
+    const head = '<tr><th>Price</th><th>From now</th><th>Est. size</th><th>Value</th></tr>';
+    $('above').innerHTML = head + group('short').map(row).join('');
+    $('below').innerHTML = head + group('long').map(row).join('');
+  }
+
+  // Hover tooltip
+  $('heat').addEventListener('mousemove', (ev) => {
+    if (!view) return;
+    const r = ev.target.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    const { pad, pw, ph, vLo, vHi, n } = view;
+    if (mx < pad.l || mx > pad.l + pw || my < pad.t || my > pad.t + ph) { $('tip').style.display = 'none'; return; }
+    const si = Math.min(n - 1, Math.floor(((mx - pad.l) / pw) * n)), p = vHi - ((my - pad.t) / ph) * (vHi - vLo);
+    const b = Math.floor((p - model.lo) / model.step), s = model.snaps[si];
+    let v = 0; for (let k = b - 1; k <= b + 1; k++) if (k >= 0 && k < NB) v += s.long[k] + s.short[k];
+    $('tip').style.display = 'block'; $('tip').style.left = Math.min(mx + 12, r.width - 200) + 'px'; $('tip').style.top = (my + 12) + 'px';
+    $('tip').innerHTML = `${new Date(H[si].end).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}<br>$${Math.round(p).toLocaleString()} · est. ${Math.round(v).toLocaleString()} BTC`;
+  });
+  $('heat').addEventListener('mouseleave', () => ($('tip').style.display = 'none'));
+  $('mix').addEventListener('change', build);
+  $('zoom').addEventListener('change', draw);
+  new ResizeObserver(() => draw()).observe($('heat'));
+  setInterval(load, 15 * 60 * 1000);
+  load();
+})();
+</script>
+<footer class="sitefoot">Research tool, not financial advice. Market data: Hyperliquid and Binance public APIs. <a href="https://github.com/barbaraiscute/btc-trend-dashboard">Source &amp; rulebook</a></footer>
+</body>
+</html>

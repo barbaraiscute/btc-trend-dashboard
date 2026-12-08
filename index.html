@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trend Ensemble · Hyperliquid</title>
+<script>
+// Estimated liquidation heatmap + stop suggestion, used by the stop-placement panel.
+// Model: each rise in open interest = new positions at that hour's price, half long and half short,
+// spread over an assumed leverage mix. Falling OI shrinks all open positions evenly. A level is removed
+// once price trades through it. Data: Binance USDT perpetual, hourly, last 30 days (free API limit).
+(function () {
+  'use strict';
+  const NB = 300;
+  const MM = 0.004; // first-tier maintenance margin on Binance BTC/ETH
+  const MIXES = {
+    typical: [[5, 0.15], [10, 0.30], [25, 0.30], [50, 0.15], [100, 0.10]],
+    high: [[25, 0.30], [50, 0.40], [100, 0.30]],
+    low: [[3, 0.25], [5, 0.30], [10, 0.30], [20, 0.15]],
+  };
+
+  async function getJSON(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status} from ${url.split('?')[0]}`);
+    return r.json();
+  }
+
+  async function load(symbol = 'BTCUSDT') {
+    const now = Date.now(), start = now - 30 * 864e5 + 3600e3;
+    // Binance only honours startTime when endTime is also given, so page in 400-hour windows.
+    let oi = [], s = start;
+    while (s < now) {
+      const e = Math.min(now, s + 400 * 3600e3);
+      const b = await getJSON(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${symbol}&period=1h&limit=500&startTime=${s}&endTime=${e}`);
+      oi = oi.concat(b.map((r) => ({ t: r.timestamp, oi: +r.sumOpenInterest })));
+      s = e + 1;
+    }
+    oi = oi.filter((r, i, a) => i === 0 || r.t > a[i - 1].t);
+    const k1 = await getJSON(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=1h&limit=1000&startTime=${start - 3600e3}`);
+    const K8 = (await getJSON(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=8h&limit=100&startTime=${start - 8 * 3600e3}`))
+      .map((k) => ({ t: k[0], T: k[6], o: +k[1], h: +k[2], l: +k[3], c: +k[4] }));
+    const byEnd = new Map(k1.map((k) => [k[6] + 1, { h: +k[2], l: +k[3], c: +k[4] }]));
+    const H = oi.map((r) => ({ ...byEnd.get(r.t), end: r.t, oi: r.oi })).filter((x) => x.c != null);
+    if (H.length < 48) throw new Error('not enough open-interest history');
+    return { symbol, H, K8 };
+  }
+
+  function build(data, mixName = 'typical') {
+    const { H } = data, mix = MIXES[mixName] || MIXES.typical;
+    const pLo = Math.min(...H.map((x) => x.l)), pHi = Math.max(...H.map((x) => x.h));
+    const lo = pLo * 0.6, hi = pHi * 1.4, step = (hi - lo) / NB;
+    const bin = (p) => Math.max(0, Math.min(NB - 1, Math.floor((p - lo) / step)));
+    const longB = new Float64Array(NB), shortB = new Float64Array(NB);
+    const snaps = [];
+    for (let i = 0; i < H.length; i++) {
+      const x = H[i];
+      for (let b = bin(x.l); b < NB; b++) longB[b] = 0; // longs liquidated by this hour's low
+      for (let b = 0; b <= bin(x.h); b++) shortB[b] = 0; // shorts liquidated by this hour's high
+      if (i > 0) {
+        const d = x.oi - H[i - 1].oi;
+        if (d > 0) {
+          const entry = (x.h + x.l + x.c) / 3;
+          for (const [L, w] of mix) {
+            longB[bin(entry * (1 - 1 / L + MM))] += d * w;
+            shortB[bin(entry * (1 + 1 / L - MM))] += d * w;
+          }
+        } else if (d < 0) {
+          const f = Math.max(0, x.oi / H[i - 1].oi);
+          for (let b = 0; b < NB; b++) { longB[b] *= f; shortB[b] *= f; }
+        }
+      }
+      snaps.push({ long: Float32Array.from(longB), short: Float32Array.from(shortB) });
+    }
+    return { lo, hi, step, snaps, pLo, pHi, price: H.at(-1).c };
+  }
+
+  // Group the latest map into ~1% bands. Returns the biggest bands above (shorts) and below (longs) price.
+  function clusters(model, top = 5) {
+    const s = model.snaps.at(-1), now = model.price, bands = [];
+    for (let b = 0; b < NB; b++) {
+      const v = s.long[b] + s.short[b];
+      if (v > 0) bands.push({ p: model.lo + (b + 0.5) * model.step, v });
+    }
+    const group = (above) => {
+      const out = [];
+      for (const x of bands.filter((x) => (above ? x.p > now : x.p < now))) {
+        const g = out.find((o) => Math.abs(o.p / x.p - 1) < 0.01);
+        if (g) { g.lo = Math.min(g.lo, x.p - model.step / 2); g.hi = Math.max(g.hi, x.p + model.step / 2); g.p = (g.p * g.v + x.p * x.v) / (g.v + x.v); g.v += x.v; }
+        else out.push({ p: x.p, v: x.v, lo: x.p - model.step / 2, hi: x.p + model.step / 2 });
+      }
+      return out.sort((a, b) => b.v - a.v).slice(0, top).sort((a, b) => (above ? a.p - b.p : b.p - a.p));
+    };
+    return { above: group(true), below: group(false), price: now };
+  }
+
+  // Stop suggestion.
+  // 1) Base = the price where the loss reaches maxLoss of the money on this coin: distance = maxLoss / |exposure|.
+  // 2) If one of the biggest liquidation zones on the stop side overlaps the base (within 3% of it, or between
+  //    the price and the base but past 60% of the way), put the stop just in front of that zone, so you're out
+  //    before a cascade can jump through it.
+  // 3) Big zones closer to the price are reported as "expect fast wicks" levels; the stop stays beyond them.
+  // Rules only, not backtested.
+  function suggestStop({ exposure, price, entry, maxLoss = 0.10, cl }) {
+    if (!exposure || Math.abs(exposure) < 0.01) return { side: 'flat' };
+    const side = exposure < 0 ? 'short' : 'long', ref = entry > 0 ? entry : price, dist = maxLoss / Math.abs(exposure);
+    const base = side === 'short' ? ref * (1 + dist) : ref * (1 - dist);
+    const zones = side === 'short' ? cl.above : cl.below;
+    const big = zones.length ? Math.max(...zones.map((z) => z.v)) : 0;
+    const sig = zones.filter((z) => z.v >= big * 0.5);
+    const baseDist = Math.abs(base / price - 1);
+    let stop = base, reason = `your ${Math.round(maxLoss * 100)}% loss limit on this coin's money`, zone = null;
+    // Nearest big zone (by its near edge) on the stop side
+    const ordered = sig.map((z) => ({ z, edge: side === 'short' ? z.lo : z.hi })).sort((a, b) => Math.abs(a.edge / price - 1) - Math.abs(b.edge / price - 1));
+    for (const { z, edge } of ordered) {
+      const d = Math.abs(edge / price - 1);
+      if (d < baseDist * 0.6) continue; // too close to price: a wick level, the stop stays beyond it
+      if (d <= baseDist) { // zone starts before the loss limit: get out just in front of it
+        stop = side === 'short' ? edge * 0.995 : edge * 1.005;
+        zone = z;
+        reason = `just in front of the liquidation zone around $${Math.round(z.p).toLocaleString()}, so you're out before a cascade can jump through your stop`;
+      } else if (d <= baseDist + 0.03) { // zone starts just past the loss limit: the limit already sits in front of it
+        zone = z;
+        reason = `your ${Math.round(maxLoss * 100)}% loss limit, which already sits just in front of the liquidation zone around $${Math.round(z.p).toLocaleString()}`;
+      }
+      break;
+    }
+    const wicks = zones.filter((z) => Math.abs((side === 'short' ? z.lo : z.hi) / price - 1) < Math.abs(stop / price - 1) * 0.6 && z.v >= big * 0.25);
+    const lossAtStop = Math.abs(exposure) * Math.abs(stop / ref - 1);
+    return { side, stop, base, reason, zone, wicks, lossAtStop, ref };
+  }
+
+  const STOPS = [[10, 12, 16], [43, 26, 90], [106, 29, 122], [192, 50, 107], [242, 128, 59], [249, 225, 90]];
+  function color(v) {
+    const x = Math.max(0, Math.min(1, v)) * (STOPS.length - 1), i = Math.floor(x), f = x - i;
+    const a = STOPS[i], b = STOPS[Math.min(i + 1, STOPS.length - 1)];
+    return [0, 1, 2].map((k) => Math.round(a[k] + (b[k] - a[k]) * f));
+  }
+
+  // lines: [{ price, color, label, dash }]
+  function draw(canvas, data, model, { zoom = 0.15, lines = [] } = {}) {
+    const { H, K8 } = data;
+    const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, Hh = canvas.clientHeight;
+    if (!W || !Hh) return null;
+    canvas.width = W * dpr; canvas.height = Hh * dpr;
+    const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const pad = { l: 8, r: 74, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = Hh - pad.t - pad.b;
+    let vLo = model.pLo * (1 - zoom), vHi = model.pHi * (1 + zoom);
+    for (const ln of lines) { vLo = Math.min(vLo, ln.price * 0.98); vHi = Math.max(vHi, ln.price * 1.02); }
+    const y = (p) => pad.t + ph * (1 - (p - vLo) / (vHi - vLo));
+    const n = model.snaps.length, t0 = H[0].end - 3600e3, t1 = H.at(-1).end;
+    const x = (t) => pad.l + pw * (t - t0) / (t1 - t0);
+    const vals = [];
+    const b0 = Math.max(0, Math.floor((vLo - model.lo) / model.step)), b1 = Math.min(NB - 1, Math.ceil((vHi - model.lo) / model.step));
+    for (const s of model.snaps) for (let b = b0; b <= b1; b++) { const v = s.long[b] + s.short[b]; if (v > 0) vals.push(v); }
+    vals.sort((a, b) => a - b);
+    const ref = vals[Math.floor(vals.length * 0.995)] || 1;
+    const img = ctx.createImageData(Math.max(1, Math.ceil(pw * dpr)), Math.max(1, Math.ceil(ph * dpr)));
+    const iw = img.width, ih = img.height;
+    for (let px = 0; px < iw; px++) {
+      const s = model.snaps[Math.min(n - 1, Math.floor((px / iw) * n))];
+      for (let py = 0; py < ih; py++) {
+        const p = vHi - (py / ih) * (vHi - vLo), b = Math.floor((p - model.lo) / model.step);
+        const v = b >= 0 && b < NB ? s.long[b] + s.short[b] : 0;
+        const c = color(v > 0 ? Math.log1p((v / ref) * 20) / Math.log1p(20) : 0), o = (py * iw + px) * 4;
+        img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; img.data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, pad.l * dpr, pad.t * dpr);
+    for (const k of K8) {
+      if (k.T < t0) continue;
+      const xa = x(Math.max(k.t, t0)), xb = x(Math.min(k.T + 1, t1)), w = Math.max(1, (xb - xa) * 0.7), cx = (xa + xb) / 2;
+      ctx.strokeStyle = ctx.fillStyle = k.c >= k.o ? '#3fb950' : '#f85149';
+      ctx.beginPath(); ctx.moveTo(cx, y(k.h)); ctx.lineTo(cx, y(k.l)); ctx.stroke();
+      ctx.fillRect(cx - w / 2, Math.min(y(k.o), y(k.c)), w, Math.max(1, Math.abs(y(k.o) - y(k.c))));
+    }
+    ctx.font = '11px -apple-system, sans-serif';
+    const range = vHi - vLo, raw = range / 6, mag = Math.pow(10, Math.floor(Math.log10(raw))), tick = mag * (raw / mag > 5 ? 5 : raw / mag > 2 ? 2 : 1);
+    ctx.fillStyle = '#8b949e';
+    for (let p = Math.ceil(vLo / tick) * tick; p < vHi; p += tick) ctx.fillText('$' + Math.round(p).toLocaleString(), pad.l + pw + 6, y(p) + 4);
+    for (let d = 0; d <= 30; d += 5) { const t = t1 - d * 864e5; if (t >= t0) ctx.fillText(new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), x(t) - 16, Hh - 6); }
+    const all = [{ price: model.price, color: '#ffffff', label: '$' + Math.round(model.price).toLocaleString(), dash: [4, 3] }, ...lines];
+    for (const ln of all) {
+      ctx.strokeStyle = ln.color; ctx.setLineDash(ln.dash || []); ctx.lineWidth = ln.width || 1;
+      ctx.beginPath(); ctx.moveTo(pad.l, y(ln.price)); ctx.lineTo(pad.l + pw, y(ln.price)); ctx.stroke();
+      ctx.setLineDash([]); ctx.lineWidth = 1;
+      ctx.fillStyle = ln.color; ctx.fillText(ln.label, pad.l + pw + 6, y(ln.price) - 5);
+    }
+    return { pad, pw, ph, vLo, vHi, n };
+  }
+
+  function attachTooltip(canvas, tip, get) {
+    canvas.addEventListener('mousemove', (ev) => {
+      const st = get(); if (!st || !st.view) return;
+      const { data, model, view } = st, r = canvas.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+      const { pad, pw, ph, vLo, vHi, n } = view;
+      if (mx < pad.l || mx > pad.l + pw || my < pad.t || my > pad.t + ph) { tip.style.display = 'none'; return; }
+      const si = Math.min(n - 1, Math.floor(((mx - pad.l) / pw) * n)), p = vHi - ((my - pad.t) / ph) * (vHi - vLo);
+      const b = Math.floor((p - model.lo) / model.step), s = model.snaps[si];
+      let v = 0; for (let k = b - 1; k <= b + 1; k++) if (k >= 0 && k < NB) v += s.long[k] + s.short[k];
+      tip.style.display = 'block'; tip.style.left = Math.min(mx + 12, r.width - 200) + 'px'; tip.style.top = (my + 12) + 'px';
+      tip.innerHTML = `${new Date(data.H[si].end).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}<br>$${Math.round(p).toLocaleString()} · est. ${Math.round(v).toLocaleString()} ${data.symbol.replace('USDT', '')}`;
+    });
+    canvas.addEventListener('mouseleave', () => (tip.style.display = 'none'));
+  }
+
+  window.LiqMap = { load, build, clusters, suggestStop, draw, attachTooltip, MIXES };
+})();
+</script>
+<style>
+  .stopbox { border:1px solid var(--line); border-radius:8px; padding:12px 14px; font-size:13.5px; }
+  .stopbox .price { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; color:#ff7b72; }
+  .heatwrap { position:relative; }
+  #heat { display:block; width:100%; height:420px; border-radius:6px; background:#0a0c10; }
+  #tip { position:absolute; pointer-events:none; background:rgba(13,17,23,.95); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; display:none; white-space:nowrap; }
+  .legend { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; margin-top:8px; flex-wrap:wrap; }
+  .legend .bar { width:140px; height:10px; border-radius:3px; background:linear-gradient(90deg,#0a0c10,#2b1a5a,#6a1d7a,#c0326b,#f2803b,#f9e15a); }
+  :root { --bg:#0d1117; --panel:#161b22; --line:#262c36; --text:#e6edf3; --muted:#8b949e; --long:#2ea043; --short:#e5534b; --neutral:#8b949e; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header a { color:var(--accent); font-size:13px; text-decoration:none; }
+  .status { color:var(--muted); font-size:13px; flex:1; }
+  main { padding:20px 24px 40px; max-width:1100px; margin:0 auto; display:grid; gap:16px; }
+  .row { display:grid; grid-template-columns:360px 1fr; gap:16px; }
+  @media (max-width:900px) { .row { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .big { font-size:46px; font-weight:700; line-height:1; font-variant-numeric:tabular-nums; }
+  .long { color:var(--long); } .short { color:var(--short); } .flat { color:var(--neutral); }
+  .sub { color:var(--muted); font-size:12.5px; margin-top:8px; }
+  .kv { display:grid; grid-template-columns:1fr auto; gap:6px 12px; font-size:13px; margin-top:14px; }
+  .kv span:nth-child(odd) { color:var(--muted); }
+  .kv span:nth-child(even) { text-align:right; font-variant-numeric:tabular-nums; }
+  label { display:grid; gap:4px; font-size:12px; color:var(--muted); margin-top:14px; }
+  select, input { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  .votes { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .vote { border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12.5px; display:flex; justify-content:space-between; }
+  table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+  th, td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  tr.pick td { background:rgba(88,166,255,.08); }
+  .note { color:var(--muted); font-size:12.5px; }
+  .note li { margin:3px 0; }
+  .pos { color:var(--long); } .neg { color:var(--short); }
+</style>
+<meta name="description" content="BTC/ETH 8h trend ensemble: target position, trend votes, stop placement and open interest from Hyperliquid data.">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trend Desk">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%2358a6ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style id="sitenav-css">
+  .sitenav { position:sticky; top:0; z-index:50; display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+    padding:8px max(12px, env(safe-area-inset-left)); background:rgba(13,17,23,.92); backdrop-filter:blur(8px);
+    border-bottom:1px solid #30363d; scrollbar-width:none; }
+  .sitenav::-webkit-scrollbar { display:none; }
+  .sitenav .brand { font-weight:700; color:#e6edf3; padding:6px 10px 6px 2px; white-space:nowrap; font-size:14px; }
+  .sitenav a { color:#8b949e; text-decoration:none; padding:6px 12px; border-radius:999px; font-size:14px; white-space:nowrap; }
+  .sitenav a:hover { color:#e6edf3; background:#21262d; }
+  .sitenav a[aria-current="page"] { color:#0d1117; background:#58a6ff; font-weight:600; }
+  .sitefoot { color:#8b949e; font-size:12px; text-align:center; padding:24px 16px 40px; }
+  .sitefoot a { color:#58a6ff; }
+  main { grid-template-columns:minmax(0,1fr); } .panel, .row > *, .grid2 > * { min-width:0; }
+  @media (max-width:600px) {
+    header { padding:12px 14px !important; gap:8px !important; } header h1 { font-size:16px !important; }
+    main { padding:12px 10px 28px !important; gap:12px !important; }
+    .row, .grid2 { grid-template-columns:minmax(0,1fr) !important; }
+    .panel { padding:14px 14px !important; }
+    table { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    input, select, button { font-size:16px !important; }
+  }
+</style>
+</head>
+<body>
+<nav class="sitenav" aria-label="Pages"><span class="brand">Trend Desk</span><a href="./" aria-current="page">8h Strategy</a><a href="liquidation.html">Liquidations</a><a href="bias-4h.html">4h Bias</a><a href="intraday.html">Intraday Test</a></nav>
+<header>
+  <h1>Trend Ensemble · Hyperliquid 8h</h1>
+  <div class="status" id="status">Loading…</div>
+</header>
+<main>
+  <div class="row">
+    <section class="panel">
+      <h2>Target position now</h2>
+      <div class="big" id="exposure">–</div>
+      <div class="sub" id="expText"></div>
+      <label>Coin
+        <select id="coin">
+          <option value="BTC" selected>BTC (main)</option>
+          <option value="ETH">ETH (optional second coin)</option>
+        </select>
+      </label>
+      <label>Risk level (target yearly volatility)
+        <select id="vt">
+          <option value="0.3">Low: 30% (backtest drawdown ~21%)</option>
+          <option value="0.5" selected>Medium: 50% (backtest drawdown ~33%)</option>
+          <option value="0.8">High: 80% (backtest drawdown ~48%)</option>
+        </select>
+      </label>
+      <label>Money for this coin (USDC, optional; half your account if you split BTC/ETH)<input id="acct" type="number" min="0" step="100" placeholder="e.g. 10000"></label>
+      <div class="kv" id="calc"></div>
+    </section>
+
+    <section class="panel">
+      <h2>The 12 trend votes (8h candles)</h2>
+      <div class="votes" id="votes"></div>
+      <div class="kv" id="parts"></div>
+      <p class="note">Each rule votes long (+1) or short (−1). The signal is their average. Shorts are taken at half size, then the size is scaled so the position
+        swings about as much as the chosen risk level, never above 3× the account.</p>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Stop placement · with estimated liquidation map</h2>
+    <div class="row">
+      <div>
+        <div class="stopbox" id="stopBox">Loading liquidation map…</div>
+        <label>Your entry price (optional; blank = current price)<input id="entry" type="number" min="0" step="1" placeholder="e.g. 47250"></label>
+        <label>Most you'll lose on this coin's money if the stop is hit
+          <select id="maxLoss">
+            <option value="0.05">5%</option>
+            <option value="0.10" selected>10% (default)</option>
+            <option value="0.15">15%</option>
+            <option value="0.20">20%</option>
+          </select>
+        </label>
+        <label>Leverage mix assumed for the map
+          <select id="mix">
+            <option value="typical" selected>Typical (5× – 100×)</option>
+            <option value="high">High-leverage crowd (25× – 100×)</option>
+            <option value="low">Low-leverage crowd (3× – 20×)</option>
+          </select>
+        </label>
+        <div class="kv" id="stopKv"></div>
+      </div>
+      <div>
+        <div class="heatwrap"><canvas id="heat"></canvas><div id="tip"></div></div>
+        <div class="legend"><span>fewer</span><div class="bar"></div><span>more estimated liquidations</span>
+          <span style="margin-left:auto"><span style="color:#ff7b72">━ stop</span> · <span style="color:#d29922">┅ loss limit</span> · <span>┅ price</span></span></div>
+      </div>
+    </div>
+    <p class="note">Stop rule: start at your loss limit (loss limit ÷ position size). If one of the biggest liquidation zones starts between 60% of the way there and the limit,
+      put the stop just in front of that zone, because a cascade can jump straight through a stop placed inside it. Closer zones are listed as places to expect fast wicks; the stop stays beyond them.
+      Use a <b>stop-market, reduce-only</b> order and move it whenever the position size changes. The map is a model from Binance data (last 30 days), and this rule has not been backtested.
+      Full-size map: <a href="liquidation.html" style="color:var(--accent)">liquidation heatmap</a>.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Open interest · reference only, not part of the signal</h2>
+    <div class="row">
+      <div>
+        <div class="kv" id="oiKv" style="margin-top:0"></div>
+        <p class="sub" id="oiRead"></p>
+      </div>
+      <div>
+        <div class="sub" style="margin-top:0">Last 30 days, 4h steps (Binance) · <span style="color:var(--accent)">━ open interest</span> · <span style="color:var(--muted)">━ price</span></div>
+        <svg id="oiChart" viewBox="0 0 600 140" preserveAspectRatio="none" style="width:100%;height:140px;display:block"></svg>
+      </div>
+    </div>
+    <p class="note">Tested on 6 years of data: adding OI as a vote or cutting "crowded" shorts did not improve results (see STRATEGY.md),
+      so it does not change the target position. Rising OI during a fall usually meant the trend was strong, not that a squeeze was coming.</p>
+  </section>
+
+  <section class="panel">
+    <h2>How it did: 2021 – Dec 2026, Binance BTC perp, Hyperliquid fees + funding</h2>
+    <table>
+      <tr><th>Version</th><th>Yearly return</th><th>Sharpe</th><th>Worst drawdown</th><th>Worst calendar year</th></tr>
+      <tr><td>Buy &amp; hold BTC</td><td>9%</td><td>0.43</td><td class="neg">−77%</td><td class="neg">−64% (2022)</td></tr>
+      <tr><td>Ensemble, 1× fixed</td><td>23%</td><td>0.77</td><td class="neg">−39%</td><td class="neg">−8%</td></tr>
+      <tr><td>Ensemble, 2× fixed</td><td>34%</td><td>–</td><td class="neg">−68%</td><td class="neg">−19%</td></tr>
+      <tr><td>Ensemble, 5× fixed</td><td class="neg">−14%</td><td>–</td><td class="neg">−99%</td><td class="neg">−92%</td></tr>
+      <tr><td>Vol target 30%</td><td>18%</td><td>0.93</td><td class="neg">−21%</td><td class="neg">−5%</td></tr>
+      <tr class="pick"><td>Vol target 50% (medium)</td><td>30%</td><td>0.94</td><td class="neg">−33%</td><td class="neg">−10%</td></tr>
+      <tr><td>Vol target 80%</td><td>45%</td><td>0.94</td><td class="neg">−48%</td><td class="neg">−20%</td></tr>
+    </table>
+    <ul class="note">
+      <li>The 12 rules were fixed in advance (standard lookbacks), not tuned to this data, so these numbers are close to out-of-sample. In a walk-forward test, picking the single "best" rule each year did no better.</li>
+      <li>More leverage stops helping at about 2–3×: beyond that, losses in bad stretches outweigh the extra gains, and at 5× or more the account shrinks or goes to zero.</li>
+      <li>It works because BTC trends. In long sideways markets (like 2025) it gives back a little each month. Past results don't guarantee future ones, and this is not financial advice.</li>
+      <li>Other coins (Jun 2021 – Dec 2026, same rules): BTC alone Sharpe 1.00 · ETH 0.73 · BTC + ETH split 50/50 Sharpe 0.95 with a smoother ride (worst year −4% vs −10%, drawdown 27% vs 33%).
+        Adding a third coin hurt in 10 of 13 cases; SOL helped but was picked with hindsight. All 15 coins together: Sharpe 0.62. Stick to BTC, or BTC + ETH.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const TSMOM = [10, 20, 30, 60, 90, 120, 180], SMA = [20, 50, 100, 150, 200]; // days
+  const BPD = 3, MAX_LEV = 3, SHORT_SCALE = 0.5, VOL_DAYS = 30;
+  let C = [], state = null;
+  const coin = () => $('coin').value;
+
+  async function load() {
+    try {
+      const now = Date.now();
+      const res = await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'candleSnapshot', req: { coin: coin(), interval: '8h', startTime: now - 5000 * 8 * 3600e3, endTime: now } }) });
+      if (!res.ok) throw new Error('Hyperliquid HTTP ' + res.status);
+      C = (await res.json()).filter((k) => k.T < now).map((k) => ({ t: k.t, T: k.T, c: +k.c }));
+      const mkt = await (await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'allMids' }) })).json();
+      compute(+mkt[coin()]);
+      loadOI().catch((e) => { $('oiRead').innerHTML = `<span class="neg">Open interest unavailable: ${e.message}</span>`; });
+      loadLiq();
+      const hm =(ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+      $('status').textContent = `Updated ${new Date().toLocaleTimeString()} · next 8h close ${hm(C[C.length - 1].T + 1 + 8 * 3600e3)}`;
+    } catch (e) { $('status').innerHTML = `<span class="neg">Failed to load: ${e.message}</span>`; }
+  }
+
+  // Open interest for reference: Hyperliquid's current OI, plus Binance's 30-day history (Hyperliquid has none).
+  async function loadOI() {
+    const sym = coin();
+    const [meta, ctxs] = await (await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'metaAndAssetCtxs' }) })).json();
+    const hl = ctxs[meta.universe.findIndex((u) => u.name === sym)];
+    const [oiRes, pxRes] = await Promise.all([
+      fetch(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${sym}USDT&period=4h&limit=181`),
+      fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}USDT&interval=4h&limit=181`),
+    ]);
+    if (!oiRes.ok) throw new Error('Binance HTTP ' + oiRes.status);
+    const oi = (await oiRes.json()).map((r) => ({ t: r.timestamp, v: +r.sumOpenInterest }));
+    const px = new Map((await pxRes.json()).map((k) => [k[0] + 4 * 3600e3, +k[4]])); // close price at each 4h mark
+    const at = (bars) => oi[Math.max(0, oi.length - 1 - bars)].v;
+    const pxAt = (bars) => px.get(oi[Math.max(0, oi.length - 1 - bars)].t) ?? null;
+    const chg = (bars) => oi.at(-1).v / at(bars) - 1;
+    const pchg = (bars) => { const a = pxAt(bars), b = pxAt(0) ?? [...px.values()].at(-1); return a && b ? b / a - 1 : null; };
+    const pct = (x) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`);
+    const cls = (x) => (x == null ? '' : x >= 0 ? 'long' : 'short');
+    const mark = +hl.markPx, hlOi = +hl.openInterest;
+    $('oiKv').innerHTML = [
+      ['Hyperliquid OI now', `${hlOi.toLocaleString('en-US', { maximumFractionDigits: 0 })} ${sym} · $${(hlOi * mark / 1e9).toFixed(2)}B`],
+      ['Hyperliquid funding now', `${(+hl.funding * 100).toFixed(4)}%/h (${(+hl.funding * 24 * 365 * 100).toFixed(1)}% a year)`],
+      ['Binance OI, 24h', `<span class="${cls(chg(6))}">${pct(chg(6))}</span> · price ${pct(pchg(6))}`],
+      ['Binance OI, 7 days', `<span class="${cls(chg(42))}">${pct(chg(42))}</span> · price ${pct(pchg(42))}`],
+      ['Binance OI, 30 days', `<span class="${cls(chg(180))}">${pct(chg(180))}</span> · price ${pct(pchg(180))}`],
+    ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    const o = chg(180), p = pchg(180);
+    let read = 'Open interest is roughly flat: no strong change in positioning.';
+    if (o > 0.05 && p < 0) read = 'More positions open while price falls: new shorts are piling in. Historically this has usually meant the downtrend was strong, though it also raises squeeze risk.';
+    else if (o > 0.05 && p > 0) read = 'More positions open while price rises: new longs are joining the uptrend.';
+    else if (o < -0.05 && p > 0) read = 'Positions closing while price rises: shorts covering more than new buyers arriving.';
+    else if (o < -0.05 && p < 0) read = 'Positions closing while price falls: longs giving up or being liquidated.';
+    $('oiRead').textContent = `30-day reading: ${read}`;
+    // Sparkline: OI and price, each scaled to its own range
+    const W = 600, H = 140, P = 6;
+    const line = (vals, color, width) => {
+      const lo = Math.min(...vals), hi = Math.max(...vals), sx = (W - 2 * P) / (vals.length - 1);
+      const d = vals.map((v, i) => `${i ? 'L' : 'M'}${(P + i * sx).toFixed(1)},${(H - P - ((v - lo) / (hi - lo || 1)) * (H - 2 * P)).toFixed(1)}`).join('');
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" vector-effect="non-scaling-stroke"/>`;
+    };
+    const pxVals = oi.map((r) => px.get(r.t)).filter((v) => v != null);
+    $('oiChart').innerHTML = line(pxVals, '#8b949e', 1.2) + line(oi.map((r) => r.v), '#58a6ff', 2);
+  }
+
+  function compute(mid) {
+    const c = C.map((k) => k.c), n = c.length, i = n - 1;
+    const votes = [];
+    for (const N of TSMOM) { const L = N * BPD; votes.push({ name: `${N}-day momentum`, v: Math.sign(c[i] / c[i - L] - 1) }); }
+    for (const N of SMA) { const L = N * BPD; let s = 0; for (let k = i - L + 1; k <= i; k++) s += c[k]; votes.push({ name: `Price vs ${N}-day avg`, v: Math.sign(c[i] - s / L) }); }
+    let signal = votes.reduce((a, x) => a + x.v, 0) / votes.length;
+    const raw = signal;
+    if (signal < 0) signal *= SHORT_SCALE;
+    const W = VOL_DAYS * BPD; let v = 0;
+    for (let k = i - W + 1; k <= i; k++) { const r = c[k] / c[k - 1] - 1; v += r * r; }
+    const vol = Math.sqrt((v / W) * 365 * BPD);
+    state = { votes, raw, signal, vol, mid };
+    render();
+  }
+
+  function render() {
+    if (!state) return;
+    const { votes, raw, signal, vol, mid } = state;
+    const vt = +$('vt').value;
+    const scale = Math.min(MAX_LEV, vt / vol);
+    const exp = signal * scale;
+    const cls = exp > 0.02 ? 'long' : exp < -0.02 ? 'short' : 'flat';
+    $('exposure').textContent = `${exp >= 0 ? '+' : ''}${exp.toFixed(2)}×`;
+    $('exposure').className = `big ${cls}`;
+    $('expText').textContent = cls === 'flat' ? 'Flat: no position.'
+      : `${cls === 'long' ? 'Long' : 'Short'} ${coin()} worth ${Math.abs(exp * 100).toFixed(0)}% of the money you put on ${coin()} (position size ÷ that money).`;
+    const acct = +$('acct').value;
+    $('calc').innerHTML = [
+      [`${coin()} price (Hyperliquid mid)`, '$' + mid.toLocaleString('en-US', { maximumFractionDigits: 0 })],
+      ['30-day volatility (yearly)', `${(vol * 100).toFixed(1)}%`],
+      ['Size multiplier', `${scale.toFixed(2)}× (cap ${MAX_LEV}×)`],
+      ...(acct > 0 ? [
+        ['Position value', `${exp < 0 ? '−' : ''}$${Math.abs(exp * acct).toLocaleString('en-US', { maximumFractionDigits: 0 })}`],
+        ['Position size', `${exp < 0 ? '−' : ''}${Math.abs((exp * acct) / mid).toFixed(mid > 10000 ? 5 : 4)} ${coin()}`],
+      ] : []),
+    ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    $('votes').innerHTML = votes.map((x) => `<div class="vote"><span>${x.name}</span><b class="${x.v > 0 ? 'long' : x.v < 0 ? 'short' : 'flat'}">${x.v > 0 ? 'Long' : x.v < 0 ? 'Short' : '–'}</b></div>`).join('');
+    $('parts').innerHTML = [
+      ['Average vote', `${raw >= 0 ? '+' : ''}${raw.toFixed(2)}`],
+      ['After half-size shorts', `${signal >= 0 ? '+' : ''}${signal.toFixed(2)}`],
+    ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+    state.exp = exp;
+    renderStop();
+  }
+
+  // ---------- Liquidation map + stop suggestion ----------
+  const liq = { data: null, model: null, view: null, symbol: null, loadedAt: 0 };
+  async function loadLiq() {
+    const sym = coin() + 'USDT';
+    try {
+      if (liq.symbol !== sym || Date.now() - liq.loadedAt > 15 * 60e3) {
+        if (liq.symbol !== sym) { liq.model = null; $('stopBox').textContent = 'Loading liquidation map…'; }
+        liq.data = await LiqMap.load(sym);
+        liq.symbol = sym; liq.loadedAt = Date.now();
+        liq.model = LiqMap.build(liq.data, $('mix').value);
+      }
+      renderStop();
+    } catch (e) { $('stopBox').innerHTML = `<span class="neg">Liquidation map unavailable: ${e.message}</span>`; }
+  }
+
+  function renderStop() {
+    if (!liq.model || !state || state.exp == null || liq.symbol !== coin() + 'USDT') return;
+    const usd = (p) => '$' + Math.round(p).toLocaleString('en-US');
+    const pctTxt = (x) => `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
+    const cl = LiqMap.clusters(liq.model);
+    const maxLoss = +$('maxLoss').value;
+    const s = LiqMap.suggestStop({ exposure: state.exp, price: state.mid, entry: +$('entry').value, maxLoss, cl });
+    const lines = [];
+    if (s.side === 'flat') {
+      $('stopBox').innerHTML = `<b>No position, no stop needed.</b><div class="sub">The strategy's target is flat right now.</div>`;
+      $('stopKv').innerHTML = '';
+    } else {
+      const buySell = s.side === 'short' ? 'Buy' : 'Sell';
+      $('stopBox').innerHTML = `<div class="sub" style="margin-top:0">Suggested stop for your ${s.side}</div>
+        <div class="price">${usd(s.stop)}</div>
+        <div>${buySell} stop-market, reduce-only · ${pctTxt(s.stop / state.mid - 1)} from now</div>
+        <div class="sub">Why here: ${s.reason}.</div>`;
+      const acct = +$('acct').value;
+      $('stopKv').innerHTML = [
+        ['Loss limit level', `${usd(s.base)} (${pctTxt(s.base / s.ref - 1)} from ${+$('entry').value > 0 ? 'entry' : 'now'})`],
+        ['Loss if the stop is hit', `≈ ${(s.lossAtStop * 100).toFixed(1)}% of this coin's money${acct > 0 ? ` (≈ $${Math.round(s.lossAtStop * acct).toLocaleString()})` : ''}`],
+        ...s.wicks.map((z) => ['Expect fast wicks near', `${usd(z.p)} (${pctTxt(z.p / state.mid - 1)})`]),
+      ].map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+      if (Math.abs(s.stop / s.base - 1) > 0.002) lines.push({ price: s.base, color: '#d29922', label: 'limit', dash: [2, 3] });
+      lines.push({ price: s.stop, color: '#ff7b72', label: 'stop ' + usd(s.stop), width: 2 });
+    }
+    liq.view = LiqMap.draw($('heat'), liq.data, liq.model, { zoom: 0.08, lines });
+  }
+
+  LiqMap.attachTooltip($('heat'), $('tip'), () => liq);
+  new ResizeObserver(() => renderStop()).observe($('heat'));
+  $('entry').addEventListener('input', renderStop);
+  $('maxLoss').addEventListener('change', renderStop);
+  $('mix').addEventListener('change', () => { if (liq.data) { liq.model = LiqMap.build(liq.data, $('mix').value); renderStop(); } });
+
+  $('vt').addEventListener('change', render);
+  $('coin').addEventListener('change', () => { $('exposure').textContent = '…'; load(); });
+  $('acct').addEventListener('input', render);
+  setInterval(load, 5 * 60 * 1000);
+  load();
+})();
+</script>
+<footer class="sitefoot">Research tool, not financial advice. Market data: Hyperliquid and Binance public APIs. <a href="https://github.com/barbaraiscute/btc-trend-dashboard">Source &amp; rulebook</a></footer>
+</body>
+</html>

@@ -1,0 +1,5 @@
+.DS_Store
+*.zip
+*.csv
+node_modules/
+.env
