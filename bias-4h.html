@@ -80,7 +80,9 @@
     .row, .grid2 { grid-template-columns:minmax(0,1fr) !important; }
     .panel { padding:14px 14px !important; }
     table { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
-    input, select, button { font-size:16px !important; }
+    input, select, button { font-size:16px !important; max-width:100%; }
+    select { width:100%; text-overflow:ellipsis; }
+    header { flex-wrap:wrap !important; } header .status { flex-basis:100%; }
   }
 </style>
 </head>
