@@ -42,7 +42,23 @@
     const byEnd = new Map(k1.map((k) => [k[6] + 1, { h: +k[2], l: +k[3], c: +k[4] }]));
     const H = oi.map((r) => ({ ...byEnd.get(r.t), end: r.t, oi: r.oi })).filter((x) => x.c != null);
     if (H.length < 48) throw new Error('not enough open-interest history');
-    return { symbol, H, K8 };
+    return { symbol, H, HC: H, K8 };
+  }
+
+  // Live step: Binance's hourly OI history ends at the last full hour, so add one more step from
+  // the last full hour up to this second, using current OI and 1-minute candles. Returns new data or null.
+  async function live(data) {
+    const HC = data.HC, from = HC.at(-1).end, sym = data.symbol;
+    const [o, k] = await Promise.all([
+      getJSON(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${sym}`),
+      getJSON(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=1m&limit=1000&startTime=${from}`),
+    ]);
+    const end = Date.now();
+    if (!k.length || end <= from) return null;
+    const row = { h: Math.max(...k.map((x) => +x[2])), l: Math.min(...k.map((x) => +x[3])), c: +k.at(-1)[4], end, oi: +o.openInterest, live: true };
+    const K8 = data.K8.map((c) => ({ ...c })), c8 = K8.at(-1);
+    if (c8 && end >= c8.t && end <= c8.T + 1) { c8.c = row.c; c8.h = Math.max(c8.h, row.h); c8.l = Math.min(c8.l, row.l); }
+    return { ...data, H: HC.concat(row), K8 };
   }
 
   function build(data, mixName = 'typical') {
@@ -198,18 +214,19 @@
       const b = Math.floor((p - model.lo) / model.step), s = model.snaps[si];
       let v = 0; for (let k = b - 1; k <= b + 1; k++) if (k >= 0 && k < NB) v += s.long[k] + s.short[k];
       tip.style.display = 'block'; tip.style.left = Math.min(mx + 12, r.width - 200) + 'px'; tip.style.top = (my + 12) + 'px';
-      tip.innerHTML = `${new Date(data.H[si].end).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}<br>$${Math.round(p).toLocaleString()} · est. ${Math.round(v).toLocaleString()} ${data.symbol.replace('USDT', '')}`;
+      tip.innerHTML = `${new Date(data.H[si].end).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(data.H[si].live ? { second: '2-digit' } : {}) })}${data.H[si].live ? ' (live)' : ''}<br>$${Math.round(p).toLocaleString()} · est. ${Math.round(v).toLocaleString()} ${data.symbol.replace('USDT', '')}`;
     });
     canvas.addEventListener('mouseleave', () => (tip.style.display = 'none'));
   }
 
-  window.LiqMap = { load, build, clusters, suggestStop, draw, attachTooltip, MIXES };
+  window.LiqMap = { load, live, build, clusters, suggestStop, draw, attachTooltip, MIXES };
 })();
 </script>
 <style>
   .stopbox { border:1px solid var(--line); border-radius:8px; padding:12px 14px; font-size:13.5px; }
   .stopbox .price { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; color:#ff7b72; }
   .heatwrap { position:relative; }
+  .livedot { color:#3fb950; white-space:nowrap; }
   #heat { display:block; width:100%; height:420px; border-radius:6px; background:#0a0c10; }
   #tip { position:absolute; pointer-events:none; background:rgba(13,17,23,.95); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font-size:12px; display:none; white-space:nowrap; }
   .legend { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px; margin-top:8px; flex-wrap:wrap; }
@@ -341,11 +358,12 @@
         <div class="heatwrap"><canvas id="heat"></canvas><div id="tip"></div></div>
         <div class="legend"><span>fewer</span><div class="bar"></div><span>more estimated liquidations</span>
           <span style="margin-left:auto"><span style="color:#ff7b72">━ stop</span> · <span style="color:#d29922">┅ loss limit</span> · <span>┅ price</span></span></div>
+        <div class="legend" id="liqLive"></div>
       </div>
     </div>
     <p class="note">Stop rule: start at your loss limit (loss limit ÷ position size). If one of the biggest liquidation zones starts between 60% of the way there and the limit,
       put the stop just in front of that zone, because a cascade can jump straight through a stop placed inside it. Closer zones are listed as places to expect fast wicks; the stop stays beyond them.
-      Use a <b>stop-market, reduce-only</b> order and move it whenever the position size changes. The map is a model from Binance data (last 30 days), and this rule has not been backtested.
+      Use a <b>stop-market, reduce-only</b> order and move it whenever the position size changes. The map is a model from Binance data (last 30 days, plus a live step up to now that refreshes every 5 seconds), and this rule has not been backtested.
       Full-size map: <a href="liquidation.html" style="color:var(--accent)">liquidation heatmap</a>.</p>
   </section>
 
@@ -505,14 +523,31 @@
   async function loadLiq() {
     const sym = coin() + 'USDT';
     try {
-      if (liq.symbol !== sym || Date.now() - liq.loadedAt > 15 * 60e3) {
+      if (liq.symbol !== sym || Date.now() - liq.loadedAt > 5 * 60e3) {
         if (liq.symbol !== sym) { liq.model = null; $('stopBox').textContent = 'Loading liquidation map…'; }
         liq.data = await LiqMap.load(sym);
         liq.symbol = sym; liq.loadedAt = Date.now();
         liq.model = LiqMap.build(liq.data, $('mix').value);
       }
       renderStop();
+      liveLiq();
     } catch (e) { $('stopBox').innerHTML = `<span class="neg">Liquidation map unavailable: ${e.message}</span>`; }
+  }
+
+  let liqBusy = false;
+  async function liveLiq() {
+    if (!liq.data || liqBusy) return;
+    liqBusy = true;
+    const base = liq.data;
+    try {
+      const d = await LiqMap.live(base);
+      if (liq.data !== base || !d) return; // coin switched or reloaded meanwhile
+      liq.data = d; liq.model = LiqMap.build(d, $('mix').value);
+      renderStop();
+      $('liqLive').innerHTML = `Map live to ${new Date(d.H.at(-1).end).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${d.symbol.replace('USDT', '')} $${Math.round(d.H.at(-1).c).toLocaleString()} (Binance) <span class="livedot">● live</span>`;
+    } catch (e) {
+      $('liqLive').innerHTML = '<span class="neg">Live map update paused</span>';
+    } finally { liqBusy = false; }
   }
 
   function renderStop() {
@@ -554,6 +589,8 @@
   $('coin').addEventListener('change', () => { $('exposure').textContent = '…'; load(); });
   $('acct').addEventListener('input', render);
   setInterval(load, 5 * 60 * 1000);
+  setInterval(() => { if (!document.hidden) liveLiq(); }, 5000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) liveLiq(); });
   load();
 })();
 </script>

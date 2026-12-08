@@ -179,7 +179,7 @@
         H = HC.concat(row);
         // Stretch the last 8h candle to the live price
         const c8 = K8.at(-1);
-        if (c8 && row.end >= c8.t) { c8.c = row.c; c8.h = Math.max(c8.h, row.h); c8.l = Math.min(c8.l, row.l); }
+        if (c8 && row.end >= c8.t && row.end <= c8.T + 1) { c8.c = row.c; c8.h = Math.max(c8.h, row.h); c8.l = Math.min(c8.l, row.l); }
         build();
       }
       const t = (ms, opt) => new Date(ms).toLocaleString(undefined, opt);
