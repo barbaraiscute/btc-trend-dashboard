@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fast News · Trend Desk</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#262c36; --text:#e6edf3; --muted:#8b949e; --long:#2ea043; --short:#e5534b; --accent:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  header a { color:var(--accent); font-size:13px; text-decoration:none; }
+  .status { color:var(--muted); font-size:13px; flex:1; }
+  main { padding:20px 24px 40px; max-width:1200px; margin:0 auto; display:grid; gap:16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .controls { display:flex; gap:16px; flex-wrap:wrap; align-items:end; margin-bottom:10px; }
+  .controls label { display:grid; gap:4px; font-size:12px; color:var(--muted); }
+  select { background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font:inherit; }
+  .note { color:var(--muted); font-size:12.5px; }
+  .note li { margin:3px 0; }
+  .long { color:var(--long); } .short { color:var(--short); }
+  .chk { display:flex !important; align-items:center; gap:6px; font-size:13px !important; color:var(--text) !important; cursor:pointer; }
+  .nwlist { list-style:none; margin:0; padding:0; }
+  .nw, .nwempty { padding:10px 0; border-bottom:1px solid var(--line); }
+  .nwempty { color:var(--muted); }
+  .nw:last-child { border-bottom:0; }
+  .nw a, .nw .nwt { color:var(--text); text-decoration:none; display:block; margin-top:3px; overflow-wrap:anywhere; }
+  .nw a:hover { color:var(--accent); }
+  .nwmeta { display:flex; flex-wrap:wrap; align-items:center; gap:3px 10px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .nwtag { font-weight:700; font-size:10.5px; letter-spacing:.05em; padding:1px 6px; border-radius:4px; background:#21262d; }
+  .nw.hi .nwtag { background:rgba(229,83,75,.18); color:#ff7b72; }
+  .nw.rel .nwtag { background:rgba(210,153,34,.18); color:#d29922; }
+  .nw.hi a, .nw.hi .nwt { font-weight:600; }
+  .nw .up { color:#3fb950; } .nw .dn { color:#ff7b72; }
+  .nw.flash { animation:nwflash 4s ease-out; }
+  @keyframes nwflash { from { background:rgba(88,166,255,.22); } to { background:transparent; } }
+  .livedot { color:#3fb950; white-space:nowrap; } .livedot.off { color:#d29922; }
+</style>
+<meta name="description" content="Fastest BTC-relevant crypto and macro headlines, filtered for the 8h trend strategy.">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trend Desk">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='%2358a6ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style id="sitenav-css">
+  .sitenav { position:sticky; top:0; z-index:50; display:flex; gap:4px; overflow-x:auto; -webkit-overflow-scrolling:touch;
+    padding:8px max(12px, env(safe-area-inset-left)); background:rgba(13,17,23,.92); backdrop-filter:blur(8px);
+    border-bottom:1px solid #30363d; scrollbar-width:none; }
+  .sitenav::-webkit-scrollbar { display:none; }
+  .sitenav .brand { font-weight:700; color:#e6edf3; padding:6px 10px 6px 2px; white-space:nowrap; font-size:14px; }
+  .sitenav a { color:#8b949e; text-decoration:none; padding:6px 12px; border-radius:999px; font-size:14px; white-space:nowrap; }
+  .sitenav a:hover { color:#e6edf3; background:#21262d; }
+  .sitenav a[aria-current="page"] { color:#0d1117; background:#58a6ff; font-weight:600; }
+  .sitefoot { color:#8b949e; font-size:12px; text-align:center; padding:24px 16px 40px; }
+  .sitefoot a { color:#58a6ff; }
+  main { grid-template-columns:minmax(0,1fr); } .panel, .row > *, .grid2 > * { min-width:0; }
+  @media (max-width:600px) {
+    header { padding:12px 14px !important; gap:8px !important; } header h1 { font-size:16px !important; }
+    main { padding:12px 10px 28px !important; gap:12px !important; }
+    .row, .grid2 { grid-template-columns:minmax(0,1fr) !important; }
+    .panel { padding:14px 14px !important; }
+    table { display:block; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    input, select, button { font-size:16px !important; max-width:100%; }
+    select { width:100%; text-overflow:ellipsis; }
+    header { flex-wrap:wrap !important; } header .status { flex-basis:100%; }
+  }
+  .livedot { color:#3fb950; white-space:nowrap; }
+</style>
+</head>
+<body>
+<nav class="sitenav" aria-label="Pages"><span class="brand">Trend Desk</span><a href="./">8h Strategy</a><a href="liquidation.html">Liquidations</a><a href="news.html" aria-current="page">Fast News</a><a href="bias-4h.html">4h Bias</a><a href="intraday.html">Intraday Test</a></nav>
+<header>
+  <h1>Fast News · for the BTC 8h strategy</h1>
+  <div class="status" id="status">Connecting…</div>
+</header>
+<main>
+  <section class="panel">
+    <div class="controls">
+      <label>Show
+        <select id="filter">
+          <option value="1" selected>Relevant to my strategy</option>
+          <option value="2">High impact only</option>
+          <option value="0">Everything (all crypto news)</option>
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" id="beep"> Beep on new high-impact news</label>
+    </div>
+    <ul class="nwlist" id="news"><li class="nwempty">Loading news…</li></ul>
+  </section>
+
+  <section class="panel note">
+    <h2>What this is and how it's filtered</h2>
+    <ul>
+      <li><b>Speed:</b> headlines are pushed to this page the moment they're published (live stream, no refresh needed), with a backup check every 10 seconds.
+        Sources include key X/Twitter accounts, Bloomberg, CNBC, WSJ, CoinDesk, The Block, exchange announcements (Binance, OKX and others) and US government feeds such as the White House.</li>
+      <li><b><span style="color:#ff7b72">High impact</span></b>: things that can move BTC sharply within minutes or put your exchange or position at risk:
+        hacks and exploits, withdrawal or trading halts, outages, stablecoin de-pegs, Fed and rate decisions, CPI / PCE / jobs data, Hyperliquid problems (bridge, vault, outages), Bitcoin ETF decisions and record flows, war.</li>
+      <li><b><span style="color:#d29922">Relevant</span></b>: Bitcoin itself, macro (Fed, inflation, tariffs, dollar), regulation (SEC, CFTC, White House), stablecoins, ETFs and big buyers, liquidations and leverage.
+        Altcoin listings and general chatter are hidden unless you pick "Everything".</li>
+      <li><b>BTC since</b> = how much BTC (Binance perp) has moved since the headline came out, so you can see at a glance whether the market cared.</li>
+      <li><b>How it fits the strategy:</b> the 8h strategy only acts on 8h candle closes, and news doesn't change its votes. Use this to understand fast moves,
+        to check your stop before a Fed or CPI release, and to react to exchange problems. The filter is keyword-based, so it can miss things or flag the odd false alarm.</li>
+      <li>News: <a href="https://news.treeofalpha.com" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">Tree of Alpha</a> free public feed. Prices: Binance. Not financial advice.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+// Fast news engine (shared by news.html and the home page; kept inline in each so pages stay self-contained).
+// Source: Tree of Alpha's free public feed (live push over WebSocket + REST backup every 10 s).
+(() => {
+  const FEED = 'https://news.treeofalpha.com/api/news?limit=300', WS_URL = 'wss://news.treeofalpha.com/ws';
+  // HIGH IMPACT: things that can move BTC sharply within minutes, or put your exchange/position at risk.
+  // HIGH IMPACT: things that can move BTC sharply within minutes, or put your exchange/position at risk.
+  // An array means "all of these must match".
+  const CRYPTO = /\b(crypto\w*|bitcoin|btc|exchange|bridge|defi|protocol|wallets?|stablecoins?|hyperliquid|binance|bybit|okx|coinbase|kraken|tether|usdt|usdc)\b/i;
+  const EXCH = /\b(exchanges?|binance|bybit|okx|coinbase|kraken|bitget|upbit|bithumb|hyperliquid|robinhood)\b/i;
+  const HIGH = [
+    [/\b(hack(ed|er|ers)?|exploit(ed)?|drained|stolen|breach(ed)?)\b/i, CRYPTO],
+    [/\b(halt(s|ed)?|suspend(s|ed)?|pause[sd]?|freez(e|es)|froze)\b.{0,25}\b(withdrawals?|deposits?|trading)\b/i, EXCH],
+    [/\b(outage|insolven\w*|bankrupt\w*)\b/i, CRYPTO],
+    /\b(de-?peg\w*)\b/i,
+    /\b(fomc|powell|rate (cut|hike|decision)s?|fed (cuts?|hikes?|holds?|chair|decision)|interest rates?)\b/i,
+    [/\b(CPI|PCE|[Nn]onfarm|[Nn]on-farm|[Pp]ayrolls|[Jj]obs report|[Uu]nemployment rate)\b/, /(inflation|data|report|print|expect\w*|forecast|estimate|y\/y|m\/m|yoy|%|\bUS\b|U\.S\.)/i],
+    [/\bhyperliquid\b/i, /\b(hack\w*|exploit\w*|outage|down|halt\w*|paus\w*|bridge|withdrawals?|vault|hlp|delist\w*|incident|attack\w*|manipulat\w*|btc|bitcoin)\b/i],
+    /\bbitcoin reserve\b/i,
+    [/\betfs?\b/i, /\b(approv\w*|reject\w*|record (in|out)flows?)\b/i, /\b(bitcoin|btc)\b/i],
+    /\b(declares? war|war (with|on|between)|missile strikes?|airstrikes?|invasion|martial law|nuclear (attack|strike|test))\b/i,
+  ];
+  // RELEVANT: BTC itself, macro, regulation, stablecoins, big buyers, leverage/liquidations.
+  const REL = [
+    /(\bbitcoin\b|\bbtc\b|\$btc\b)/i,
+    /\b(fed|federal reserve|us treasury|treasury (yields?|secretary)|bond yields?|10-year|inflation|recession|gdp (data|report|growth)|tariffs?|trade war|dollar index|dxy)\b/i,
+    /\b(sec|cftc|executive order|stablecoins?|tether|usdt|usdc)\b/i,
+    /\b(etfs?|ibit|blackrock|fidelity|grayscale|microstrategy|saylor|mstr)\b/i,
+    /\b(liquidat\w+|open interest|funding rates?|whales?)\b/i,
+    /\bhyperliquid\b/i,
+  ];
+  const level = (s) => (HIGH.some((r) => (Array.isArray(r) ? r.every((q) => q.test(s)) : r.test(s))) ? 2 : REL.some((r) => r.test(s)) ? 1 : 0);
+
+  const st = { items: [], ids: new Set(), live: false, price: null, opens: new Map(), newest: 0, listeners: [], loaded: false, error: null };
+  const emit = (added = []) => st.listeners.forEach((f) => { try { f(added); } catch (e) { console.error(e); } });
+
+  function norm(x) {
+    if (!x || typeof x !== 'object' || !x.title || !x.time) return null;
+    let src = x.sourceName || x.source || '';
+    if (x.source === 'Twitter') src = 'X';
+    else if (/^binance/i.test(x.source || '')) src = 'Binance';
+    const title = String(x.title).replace(/\s+/g, ' ').trim();
+    return { id: x._id || x.time + title, t: +x.time, title, url: x.url || x.link || '', src, lvl: Math.max(level(title.slice(0, 200)) === 2 ? 2 : 0, REL.some((r) => r.test(title)) ? 1 : 0), p0: null };
+  }
+  function add(raw, arriving) {
+    const it = norm(raw);
+    if (!it || st.ids.has(it.id)) return null;
+    st.ids.add(it.id);
+    it.fresh = arriving && it.t > st.newest - 5000;
+    if (it.fresh && st.price) it.p0 = st.price; // price when it reached us
+    st.newest = Math.max(st.newest, it.t);
+    st.items.push(it);
+    return it;
+  }
+  function tidy() {
+    st.items.sort((a, b) => b.t - a.t);
+    while (st.items.length > 600) st.ids.delete(st.items.pop().id);
+  }
+  const getJSON = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+
+  async function poll(arriving) {
+    try {
+      const d = await getJSON(FEED);
+      const added = (Array.isArray(d) ? d : []).map((x) => add(x, arriving)).filter(Boolean);
+      tidy(); st.loaded = true; st.error = null;
+      emit(arriving ? added.filter((x) => x.fresh) : []);
+    } catch (e) { st.error = e.message; emit(); }
+  }
+  async function price() {
+    try { st.price = +(await getJSON('https://fapi.binance.com/fapi/v1/ticker/price?symbol=BTCUSDT')).price; emit(); } catch (e) {}
+  }
+  async function opens() { // BTC price at the minute each headline came out (last ~16 hours)
+    try {
+      const k = await getJSON('https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1m&limit=1000');
+      for (const c of k) st.opens.set(c[0], +c[1]);
+      emit();
+    } catch (e) {}
+  }
+  let backoff = 2000;
+  function connect() {
+    let ws;
+    try { ws = new WebSocket(WS_URL); } catch (e) { return setTimeout(connect, backoff); }
+    ws.onopen = () => { st.live = true; backoff = 2000; emit(); };
+    ws.onmessage = (ev) => {
+      let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
+      const arr = Array.isArray(d) ? d : [d.data && typeof d.data === 'object' ? d.data : d];
+      const added = arr.map((x) => add(x, true)).filter(Boolean);
+      if (added.length) { tidy(); emit(added); }
+    };
+    ws.onclose = () => { st.live = false; emit(); setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 60000); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+
+  function moveSince(it) {
+    const p0 = it.p0 ?? st.opens.get(Math.floor(it.t / 6e4) * 6e4);
+    return p0 && st.price ? (st.price / p0 - 1) * 100 : null;
+  }
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : '');
+  const hms = (t) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  function ago(t) {
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm ago';
+    return Math.floor(s / 86400) + 'd ago';
+  }
+  const TAG = ['OTHER', 'RELEVANT', 'HIGH IMPACT'], CLS = ['', 'rel', 'hi'];
+  function render(el, minLvl, max) {
+    const list = st.items.filter((x) => x.lvl >= minLvl).slice(0, max);
+    if (!list.length) { el.innerHTML = `<li class="nwempty">${st.loaded ? 'Nothing matching yet. New headlines appear here the moment they come out.' : st.error ? 'News feed unavailable: ' + esc(st.error) : 'Loading news…'}</li>`; return; }
+    el.innerHTML = list.map((it) => {
+      const mv = moveSince(it), u = safeUrl(it.url), title = esc(it.title.length > 280 ? it.title.slice(0, 277) + '…' : it.title);
+      return `<li class="nw ${CLS[it.lvl]}${it.fresh && Date.now() - it.t < 60e3 ? ' flash' : ''}">
+        <div class="nwmeta"><span class="nwtag">${TAG[it.lvl]}</span><span>${hms(it.t)}</span><span class="nwago" data-t="${it.t}">${ago(it.t)}</span>${it.src ? `<span>${esc(it.src)}</span>` : ''}${mv == null ? '' : `<span class="${mv >= 0 ? 'up' : 'dn'}">BTC since ${mv >= 0 ? '+' : ''}${mv.toFixed(2)}%</span>`}</div>
+        ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${title}</a>` : `<span class="nwt">${title}</span>`}</li>`;
+    }).join('');
+  }
+  setInterval(() => document.querySelectorAll('.nwago').forEach((e) => (e.textContent = ago(+e.dataset.t))), 1000);
+
+  let started = false;
+  function start() {
+    if (started) return; started = true;
+    Promise.all([price(), opens()]).then(() => poll(false)).then(connect);
+    setInterval(() => { if (!document.hidden) price(); }, 5000);
+    setInterval(() => { if (!document.hidden || !st.live) poll(true); }, 10000);
+    setInterval(opens, 5 * 60e3);
+  }
+  window.TDNews = { st, start, render, onChange: (f) => st.listeners.push(f), level, ago };
+})();
+</script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id), N = window.TDNews, baseTitle = document.title;
+  let unseen = 0, actx = null;
+  try { $('filter').value = localStorage.getItem('td-news-filter') || '1'; $('beep').checked = localStorage.getItem('td-news-beep') === '1'; } catch (e) {}
+  function beep() {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+      o.frequency.value = 880; g.gain.setValueAtTime(0.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.35);
+    } catch (e) {}
+  }
+  function draw() {
+    N.render($('news'), +$('filter').value, 150);
+    const s = N.st, last = s.items[0];
+    $('status').innerHTML = `${s.live ? '<span class="livedot">● live stream connected</span>' : '<span class="livedot off">● reconnecting (backup check every 10 s)</span>'}`
+      + (s.price ? ` · BTC $${Math.round(s.price).toLocaleString()}` : '') + (last ? ` · newest headline <span class="nwago" data-t="${last.t}">${N.ago(last.t)}</span>` : '');  }
+  N.onChange((added) => {
+    const minLvl = +$('filter').value, shown = added.filter((x) => x.lvl >= minLvl);
+    if (document.hidden && shown.length) { unseen += shown.length; document.title = `(${unseen}) ${baseTitle}`; }
+    if ($('beep').checked && added.some((x) => x.lvl === 2)) beep();
+    draw();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { unseen = 0; document.title = baseTitle; } });
+  $('filter').addEventListener('change', () => { try { localStorage.setItem('td-news-filter', $('filter').value); } catch (e) {} draw(); });
+  $('beep').addEventListener('change', () => { try { localStorage.setItem('td-news-beep', $('beep').checked ? '1' : '0'); } catch (e) {} if ($('beep').checked) beep(); });
+  N.start();
+})();
+</script>
+<footer class="sitefoot">Research tool, not financial advice. Market data: Hyperliquid and Binance public APIs. <a href="https://github.com/barbaraiscute/btc-trend-dashboard">Source &amp; rulebook</a></footer>
+</body>
+</html>
