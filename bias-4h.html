@@ -39,6 +39,11 @@
   .kv span:nth-child(odd) { color: var(--muted); }
   .kv span:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; }
   .note { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .livebox { margin-top: 12px; border: 1px dashed var(--line); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+  .lbhead { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .lbrow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .livedot { color: #3fb950; white-space: nowrap; } .livedot.off { color: #d29922; }
+  b.long { color: var(--long); } b.short { color: var(--short); } b.neutral { color: var(--neutral); }
   .chart-title { display: flex; justify-content: space-between; align-items: baseline; color: var(--muted); font-size: 12px; margin: 6px 0 4px; }
   .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin: 0 4px 0 10px; }
   #price { height: 340px; } #scorePane { height: 140px; } #equity { height: 200px; }
@@ -102,6 +107,13 @@
       <div class="score" id="score">–</div>
       <div class="bias neutral" id="bias">–</div>
       <div class="sub" id="barInfo"></div>
+      <div class="livebox">
+        <div class="lbhead"><span>Live · 4h candle still forming</span><span class="livedot off" id="liveDot">● connecting</span></div>
+        <div class="lbhead" style="margin-top:2px"><span id="liveClock"></span></div>
+        <div class="lbrow"><span>Price now (Hyperliquid)</span><b id="livePx">–</b></div>
+        <div class="lbrow"><span>Score if it closed now</span><b id="liveScore">–</b></div>
+        <div class="sub" id="liveNote" style="margin-top:6px"></div>
+      </div>
       <div id="components"></div>
     </section>
 
@@ -162,7 +174,7 @@
   const fmtTime = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   const fmtDate = (s) => new Date(s * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-  let candles = [], funding = [], scores = [];
+  let candles = [], funding = [], scores = [], lastMarket = null, lastOi = null, loading = false;
 
   // ---------- Charts ----------
   const LC = LightweightCharts;
@@ -224,6 +236,8 @@
   }
 
   async function load() {
+    if (loading) return;
+    loading = true;
     $('refresh').disabled = true;
     try {
       $('status').textContent = 'Loading candles…';
@@ -233,17 +247,20 @@
       const [market, oi] = await Promise.all([I.fetchMarket(opts.coin), I.fetchOpenInterest().catch(() => null)]);
       scores = I.computeScores(candles, funding, opts);
       renderLive();
+      lastMarket = market; lastOi = oi;
       renderMarket(market, oi);
       renderCharts();
       renderBacktest();
       const next = candles[candles.length - 1].closeTime + 1 + 4 * 3600e3;
-      $('status').textContent = `Updated ${new Date().toLocaleTimeString()} · next 4h close ${fmtTime(next)} · auto-refresh every 5 min`;
+      $('status').textContent = `Updated ${new Date().toLocaleTimeString()} · next 4h close ${fmtTime(next)} · live price every few seconds · full refresh every 5 min`;
+      applyLive(); applyMarket();
     } catch (e) {
       console.error(e);
       $('status').innerHTML = `<span class="error">Failed to load: ${e.message}</span>`;
       setProgress(null);
     } finally {
       $('refresh').disabled = false;
+      loading = false;
     }
   }
 
@@ -360,9 +377,99 @@
     opts.slippage = Math.max(0, +$('slip').value || 0) / 100;
     if (!candles.length) return;
     if (smoothing !== opts.smoothing) { opts.smoothing = smoothing; scores = I.computeScores(candles, funding, opts); }
-    renderLive(); renderScore(); renderBacktest();
+    renderLive(); renderScore(); renderBacktest(); applyLive();
   };
   ['threshold', 'exit', 'smoothing', 'fee', 'slip'].forEach((id) => $(id).addEventListener('change', onSettings));
+
+  // ---------- Live: the 4h candle that is still forming ----------
+  // Signals still use closed candles only (that is what was backtested). This shows the live price and
+  // where the score would be if the candle closed right now. Hyperliquid live stream, polling as backup.
+  const live = { candle: null, ctx: null, at: 0, ok: false };
+  let liveTimer = null, mktTimer = null;
+  const tagOf = (b) => biasLabel(b)[0];
+  const scheduleLive = () => { if (!liveTimer) liveTimer = setTimeout(() => { liveTimer = null; applyLive(); }, 300); };
+  const scheduleMarket = () => { if (!mktTimer) mktTimer = setTimeout(() => { mktTimer = null; applyMarket(); }, 300); };
+
+  function applyLive() {
+    if (!candles.length || !live.candle || !scores.length) return;
+    const lastClosed = candles[candles.length - 1], k = live.candle;
+    if (k.t <= lastClosed.openTime) return; // older than what we have
+    if (k.t > lastClosed.closeTime + 1) { if (!loading) load(); return; } // a candle closed that we haven't loaded yet
+    const fc = { openTime: k.t, closeTime: k.T, time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
+    const sc = I.computeScores(candles.concat(fc), funding, opts);
+    const s = sc[sc.length - 1];
+    if (s.score == null) return;
+    const now = I.signals(scores, opts).at(-1), next = I.signals(sc, opts).at(-1);
+    const sgn = (x) => (x >= 0 ? '+' : '') + x.toFixed(0);
+    $('livePx').innerHTML = `${usd(fc.close)} <span class="${fc.close >= fc.open ? 'pos' : 'neg'}" style="font-weight:400">${pct(fc.close / fc.open - 1, 2)} this candle</span>`;
+    $('liveScore').innerHTML = `<span style="color:var(--${biasLabel(Math.sign(Math.round(s.score / 10)))[1]})">${sgn(s.score)}</span> <span style="color:var(--muted);font-weight:400">(this candle alone ${sgn(s.rawScore)})</span>`;
+    $('liveNote').innerHTML = next === now
+      ? `If the candle closed now: <b>${tagOf(now)}</b> stays. Not final until the close.`
+      : `If the candle closed now: would switch from <b>${tagOf(now)}</b> to <b class="${biasLabel(next)[1]}">${tagOf(next)}</b>. Not final until the close; it only counts if it's still true then.`;
+    candleS.update({ time: fc.time, open: fc.open, high: fc.high, low: fc.low, close: fc.close });
+    scoreS.update({ time: fc.time, value: s.score, color: next > 0 ? 'rgba(46,160,67,.45)' : next < 0 ? 'rgba(229,83,75,.45)' : 'rgba(139,148,158,.45)' });
+    $('liveDot').className = 'livedot'; $('liveDot').textContent = `● live · ${new Date(live.at || Date.now()).toLocaleTimeString()}`;
+  }
+
+  function applyMarket() {
+    if (!live.ctx || !lastMarket) return;
+    const c = live.ctx;
+    lastMarket = { ...lastMarket, openInterest: +c.openInterest, funding: +c.funding, markPx: +c.markPx, dayVolume: +c.dayNtlVlm };
+    renderMarket(lastMarket, lastOi);
+  }
+
+  function tickClock() {
+    if (!live.candle) return;
+    const left = live.candle.T + 1 - Date.now();
+    if (left <= -15000 && !loading && candles.length && candles[candles.length - 1].closeTime < live.candle.T) load(); // close passed: fetch the new closed candle
+    const s = Math.max(0, Math.round(left / 1000)), hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+    $('liveClock').textContent = `closes ${fmtTime(live.candle.T + 1)} · in ${hh}h ${String(mm).padStart(2, '0')}m ${String(ss).padStart(2, '0')}s`;
+    if (Date.now() - live.at > 30000) { $('liveDot').className = 'livedot off'; $('liveDot').textContent = '● reconnecting'; }
+  }
+
+  function connectLive() {
+    let ws, ping;
+    try { ws = new WebSocket('wss://api.hyperliquid.xyz/ws'); } catch (e) { setTimeout(connectLive, 5000); return; }
+    ws.onopen = () => {
+      live.ok = true;
+      ws.send(JSON.stringify({ method: 'subscribe', subscription: { type: 'candle', coin: opts.coin, interval: '4h' } }));
+      ws.send(JSON.stringify({ method: 'subscribe', subscription: { type: 'activeAssetCtx', coin: opts.coin } }));
+      ping = setInterval(() => { try { ws.send('{"method":"ping"}'); } catch (e) {} }, 30000);
+    };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.channel === 'candle' && m.data && m.data.i === '4h') {
+        if (!live.candle || m.data.t >= live.candle.t) live.candle = m.data;
+        live.at = Date.now(); scheduleLive();
+      } else if (m.channel === 'activeAssetCtx' && m.data && m.data.ctx) {
+        live.ctx = m.data.ctx; live.at = Date.now(); scheduleMarket();
+      }
+    };
+    ws.onclose = () => { live.ok = false; clearInterval(ping); setTimeout(connectLive, 5000); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+
+  // Backup: if the stream is down or quiet, poll every 10 seconds.
+  async function pollLive() {
+    if (live.ok && Date.now() - live.at < 20000) return;
+    try {
+      const post = (body) => fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+      const now = Date.now();
+      const [ks, [meta, ctxs]] = await Promise.all([
+        post({ type: 'candleSnapshot', req: { coin: opts.coin, interval: '4h', startTime: now - 8 * 3600e3, endTime: now } }),
+        post({ type: 'metaAndAssetCtxs' }),
+      ]);
+      const k = ks.at(-1);
+      if (k) { live.candle = { ...k, i: '4h' }; }
+      const idx = meta.universe.findIndex((u) => u.name === opts.coin);
+      if (idx >= 0) live.ctx = ctxs[idx];
+      live.at = Date.now(); applyLive(); applyMarket();
+    } catch (e) {}
+  }
+
+  setInterval(tickClock, 1000);
+  setInterval(pollLive, 10000);
+  connectLive();
 
   $('refresh').addEventListener('click', load);
   setInterval(load, 5 * 60 * 1000);
