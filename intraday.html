@@ -99,6 +99,21 @@
     <div id="equity"></div>
   </section>
 
+  <section class="panel" id="daily-target">
+    <h2>Daily target calculator</h2>
+    <div class="settings">
+      <label>Account ($)<input id="dtAcc" type="number" min="1" step="100" value="10000"></label>
+      <label>Daily target ($)<input id="dtTgt" type="number" min="1" step="10" value="400"></label>
+      <label>Leverage<input id="dtLev" type="number" min="1" max="40" step="1" value="5"></label>
+      <label>Right direction (% of days)<input id="dtWin" type="number" min="0" max="100" step="1" value="50"></label>
+      <label>Trade for<select id="dtDays"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">1 year</option></select></label>
+      <label>Order type, cost<select id="dtFee"><option value="0.0013">Market 0.13%</option><option value="0.0003">Limit 0.03%</option></select></label>
+    </div>
+    <div class="verdict" id="dtVerdict" style="margin-top:14px">Loading BTC history…</div>
+    <div class="sub" id="dtSub" style="color:var(--muted)"></div>
+    <div class="stats" id="dtStats"></div>
+    <p class="note" id="dtNote" style="margin:12px 0 0"></p>
+  </section>
   <section class="panel note">
     <h2>How the test works</h2>
     <ul>
@@ -248,6 +263,72 @@
 
   $('go').addEventListener('click', runTest);
   loadAll();
+})();
+</script>
+<script>
+// Daily target calculator: simple sums plus a simulation on real BTC daily candles.
+(() => {
+  const el = id => document.getElementById(id);
+  const MAINT = 0.0125, RUNS = 10000, BUST = 0.1;   // Hyperliquid BTC maintenance margin; runs; "wiped out" = under 10% left
+  let days = null, failed = false, timer;
+  const usd = v => (v < 0 ? '−$' : '$') + Math.round(Math.abs(v)).toLocaleString('en-US');
+  const pct = (v, d = 1) => (v * 100).toFixed(d) + '%';
+  const share = v => v > 0 && v < 0.01 ? 'under 1%' : v < 1 && v > 0.99 ? 'over 99%' : pct(v, 0);
+  function rng(a) { return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  // How far the price can go against you before liquidation, with the whole account as margin.
+  const liqLong = L => (1 / L - MAINT) / (1 - MAINT), liqShort = L => (1 / L - MAINT) / (1 + MAINT);
+
+  function simulate(p) {
+    const r = rng(20260101), ends = []; let bust = 0, hit = 0;
+    for (let n = 0; n < RUNS; n++) {
+      let bal = 1, dead = false;
+      for (let i = 0; i < p.n; i++) {
+        const d = days[Math.floor(r() * days.length)], up = d.c >= 0, long = (r() < p.win) === up;
+        if (long ? -d.l >= liqLong(p.lev) : d.h >= liqShort(p.lev)) { bal = 0; dead = true; break; }
+        bal *= 1 + p.lev * ((long ? d.c : -d.c) - p.fee);
+        if (bal < BUST) { dead = true; break; }
+      }
+      if (dead) bust++;
+      if (!dead && (bal - 1) * p.acc >= p.tgt * p.n) hit++;
+      ends.push(bal);
+    }
+    ends.sort((a, b) => a - b);
+    return { bust: bust / RUNS, hit: hit / RUNS, median: ends[RUNS / 2] * p.acc };
+  }
+  const card = (k, v, s, cls = '') => `<div class="stat"><div class="k">${k}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
+
+  function run() {
+    const p = { acc: +el('dtAcc').value, tgt: +el('dtTgt').value, lev: +el('dtLev').value, win: +el('dtWin').value / 100, n: +el('dtDays').value, fee: +el('dtFee').value };
+    const V = el('dtVerdict'), ok = p.acc > 0 && p.tgt > 0 && p.lev >= 1 && p.lev <= 40 && el('dtWin').value !== '' && p.win >= 0 && p.win <= 1;
+    if (!ok) { V.className = 'verdict'; V.textContent = 'Check the numbers above'; el('dtSub').textContent = 'Leverage goes from 1 to 40, and the right-direction figure from 0 to 100.'; el('dtStats').innerHTML = ''; el('dtNote').textContent = ''; return; }
+    const pos = p.acc * p.lev, cost = pos * p.fee, need = (p.tgt + cost) / pos;
+    V.className = 'verdict'; V.textContent = `BTC must move ${pct(need, 2)} your way, every day`;
+    el('dtSub').textContent = `${usd(p.tgt)} a day is ${pct(p.tgt / p.acc)} of the account each day, or ${usd(p.tgt * 365)} a year.`;
+    let h = card('Position size', usd(pos), `${p.lev}× of ${usd(p.acc)}`)
+      + card('Cost per day', usd(cost), 'one trade in and out')
+      + card('If BTC goes that far against you', usd(-(pos * need + cost)), 'loss for the day, costs included', 'neg')
+      + card('Wiped out by a move of', pct(liqShort(p.lev), p.lev === 1 ? 0 : 1), p.lev === 1 ? 'shorts only; a 1× long is not liquidated' : 'against you, starting from a full account', 'neg');
+    if (days) {
+      const enough = days.filter(d => Math.abs(d.c) >= need).length / days.length;
+      const avg = days.reduce((s, d) => s + Math.abs(d.c), 0) / days.length, req = (need / avg + 1) / 2;
+      const s = simulate(p), t = el('dtDays').selectedOptions[0].text;
+      h += card('Days BTC moved enough', share(enough), `of the last ${days.length.toLocaleString('en-US')} days, open to close, either way`)
+        + card('Right direction needed', req > 1 ? 'Not possible' : pct(req, 0), req > 1 ? 'even 100% right would miss the target' : 'of days to average the target, before counting any wipe-outs', req > 0.6 ? 'neg' : '')
+        + card(`Chance of a wipe-out in ${t}`, share(s.bust), `if right on ${pct(p.win, 0)} of days`, s.bust >= 0.1 ? 'neg' : '')
+        + card('Chance of averaging the target', share(s.hit), `over ${t}, same assumption`)
+        + card('Typical ending balance', usd(s.median), `half of the ${RUNS.toLocaleString('en-US')} runs ended lower`, s.median < p.acc ? 'neg' : 'pos');
+      el('dtNote').textContent = 'How the odds work: each run picks random days from real BTC history, takes one trade a day from open to close with no stop, and sizes it from what is left in the account. Wiped out means liquidated, or less than 10% left. Being right half the time is a coin flip. Funding payments are left out, and real bad days tend to come in clusters, so true risk can be higher.';
+    } else el('dtNote').textContent = failed ? 'BTC history could not be loaded, so the odds are missing. Reload the page to try again.' : 'Loading BTC history for the odds…';
+    el('dtStats').innerHTML = h;
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(run, 200); };
+  ['dtAcc', 'dtTgt', 'dtLev', 'dtWin', 'dtDays', 'dtFee'].forEach(id => el(id).addEventListener('input', later));
+  run();
+  fetch('https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1d&limit=1096').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(k => {
+    const now = Date.now(), d = k.filter(x => x[6] < now).map(x => ({ h: x[2] / x[1] - 1, l: x[3] / x[1] - 1, c: x[4] / x[1] - 1 }));
+    if (d.length < 200) throw new Error('short history');
+    days = d;
+  }).catch(() => { failed = true; }).finally(run);
 })();
 </script>
 <footer class="sitefoot">Research tool, not financial advice. Market data: Hyperliquid and Binance public APIs. <a href="https://github.com/barbaraiscute/btc-trend-dashboard">Source &amp; rulebook</a></footer>
